@@ -304,9 +304,9 @@ test('the child session is stored before its first event, so it survives detach'
   assert.equal(stored.length, 1)
   assert.equal(stored[0].id, created[0].child.id)
   // Ordering matters: the persistence backend routes live events by session id,
-  // so a created writer must exist before the first append or the transcript is
-  // dropped and the session disappears when the mirror detaches it.
-  assert.deepEqual(ops.slice(0, 5), ['prepare', 'enter', 'announce', 'persist', 'append:subagent/descriptor'])
+  // so the writer must exist before the session is published or the first
+  // append, and before the session is detached again.
+  assert.deepEqual(ops.slice(0, 5), ['prepare', 'persist', 'enter', 'announce', 'append:subagent/descriptor'])
   assert.ok(ops.indexOf('persist') < ops.indexOf('append:user/message'))
 })
 

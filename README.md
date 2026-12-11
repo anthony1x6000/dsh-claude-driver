@@ -169,6 +169,16 @@ Settings (profile patch or plugin config):
 
 The tool is a normal DSH tool, so it crosses the MCP bridge and renders as a DSH tool card like any other. `delegate` does not replace `subagent`, and it does not consult the session's subagent model-selection allowlist: the point is to reach models that allowlist would not offer.
 
+### The `subagent` tool on a DeepSeek route
+
+DSH gates `subagent`'s explicit `provider`/`model` fields (and `list_subagent_models`) on a per-Session `subagent/model-selection-policy`. The host records that policy only while **creating** a top-level session, from the operator's allowlist. A `claude-code` session created before that allowlist took effect — or before this plugin was installed — therefore answers `LLM provider "opencode-go" is not allowed for this Session` and can only spawn Claude children.
+
+The driver closes that gap by recording the same routes `delegate` already reaches on the Session, once, before its first non-internal turn: the `delegateModels` preference entries plus the DeepSeek-first default route (normally `opencode-go/deepseek-v4.1-flash`). It never rewrites a policy the operator or a parent session recorded, and it grants no capability a `claude-code` turn did not already have through `delegate`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `subagentModelRoutes` | _(unset)_ | Routes recorded as the Session's allowlist. Unset: `delegateModels` plus the DeepSeek-first default route. An array is an explicit allowlist used exactly as written (each entry `provider/model` or a bare model id). `false` never touches the Session's policy. |
+
 ## Install
 
 Prerequisite: the `claude` CLI is installed and logged in (or the SDK's platform binary is present).
@@ -531,6 +541,7 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `delegateProvider` | `spawn` | `delegate` 使用的子代理后端；必须支持子会话模型选择（`agentOptions`），进程内 `spawn` 后端满足 |
 | `delegateModels` | _(unset)_ | 子会话路由的优先顺序（每项 `provider/model` 或裸模型 id），未设置时用内置的 DeepSeek 优先链（`deepseek-v4.1-flash` → 其他 DeepSeek → 其他可用模型） |
 | `delegateTimeoutMs` | `0` | 单次 `delegate` 调用的上限；`0` 一直等待子会话，超时会停止子会话并让调用失败，避免卡死父回合 |
+| `subagentModelRoutes` | _(unset)_ | 本驱动写入会话的 subagent 模型选择白名单（DSH 的 `subagent` 显式指定 `provider`/`model`、`list_subagent_models` 都依赖它）。未设置：`delegateModels` 的各项加上 `delegate` 默认的 DeepSeek 优先路由（通常是 `opencode-go/deepseek-v4.1-flash`）。数组则按字面指定白名单（每项 `provider/model` 或裸模型 id）。`false` 完全不碰会话策略 |
 | `models` | _(unset)_ | 仅在需要固定/改名时设置；默认由 Claude Code 自己的 `supportedModels()` 提供名称（如 `Sonnet 5.5`）、版本与上下文窗口，新模型发布后自动出现 |
 | `modelRefreshMs` | `600000` | 成功发现后的缓存时长；到期自动刷新，新模型无需重启即出现 |
 | `modelRetryMs` | `30000` | 发现失败后的重试间隔（不会永久缓存失败结果） |

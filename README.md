@@ -179,6 +179,23 @@ The driver closes that gap by recording the same routes `delegate` already reach
 |---|---|---|
 | `subagentModelRoutes` | _(unset)_ | Routes recorded as the Session's allowlist. Unset: `delegateModels` plus the DeepSeek-first default route. An array is an explicit allowlist used exactly as written (each entry `provider/model` or a bare model id). `false` never touches the Session's policy. |
 
+### Claude's own subagents in the interface (`mirrorSubagents`)
+
+Claude Code starts its own subagents with its `Agent`/`Task` tool, and those runs happen inside the CLI process this driver spawns for the step. DSH's subagent catalog only knows Sessions, and the framework's out-of-process subagent provider publishes no local child for them, so a Claude subagent used to leave exactly two traces — a launching tool card and a `claude-task` job — with no transcript and nothing to open.
+
+With `mirrorSubagents` (default on) every launch becomes a real DSH child Session:
+
+- the delegating Session records a `subagent/catalog` row, so the subagent appears in the conversation header's agent tree;
+- the child Session carries the subagent's identity (`subagent/descriptor`), the delegation prompt as its first user message, and the SDK-forwarded conversation (`forwardSubagentText`: text, thinking, tool calls and their results) as its transcript;
+- the launch's own result — or, for a `run_in_background` agent, its task notification — closes the child's turn, and the child detaches from the live store then, so it reads as finished instead of running forever;
+- a subagent that starts subagents of its own nests them under itself.
+
+Open the row to read what the subagent did. Nothing is added to the delegating conversation, and a mirror failure is logged, never fatal to the turn.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mirrorSubagents` | `true` | Mirror Claude's own subagents (the `Agent`/`Task` tool) into child DSH Sessions so they appear in the subagent catalog with their transcript. `false` keeps only the launching card and the `claude-task` job. |
+
 ## Install
 
 Prerequisite: the `claude` CLI is installed and logged in (or the SDK's platform binary is present).
@@ -542,6 +559,7 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `delegateModels` | _(unset)_ | 子会话路由的优先顺序（每项 `provider/model` 或裸模型 id），未设置时用内置的 DeepSeek 优先链（`deepseek-v4.1-flash` → 其他 DeepSeek → 其他可用模型） |
 | `delegateTimeoutMs` | `0` | 单次 `delegate` 调用的上限；`0` 一直等待子会话，超时会停止子会话并让调用失败，避免卡死父回合 |
 | `subagentModelRoutes` | _(unset)_ | 本驱动写入会话的 subagent 模型选择白名单（DSH 的 `subagent` 显式指定 `provider`/`model`、`list_subagent_models` 都依赖它）。未设置：`delegateModels` 的各项加上 `delegate` 默认的 DeepSeek 优先路由（通常是 `opencode-go/deepseek-v4.1-flash`）。数组则按字面指定白名单（每项 `provider/model` 或裸模型 id）。`false` 完全不碰会话策略 |
+| `mirrorSubagents` | `true` | 把 Claude 自己拉起的子代理（`Agent`/`Task` 工具）镜像成真正的 DSH 子会话：父会话记一条目录，子会话里是委派提示词和完整转录。`false` 只保留启动卡片和 `claude-task` 后台任务 |
 | `models` | _(unset)_ | 仅在需要固定/改名时设置；默认由 Claude Code 自己的 `supportedModels()` 提供名称（如 `Sonnet 5.5`）、版本与上下文窗口，新模型发布后自动出现 |
 | `modelRefreshMs` | `600000` | 成功发现后的缓存时长；到期自动刷新，新模型无需重启即出现 |
 | `modelRetryMs` | `30000` | 发现失败后的重试间隔（不会永久缓存失败结果） |
@@ -590,6 +608,19 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 - **基本不生效**：所有靠 `systemPrompt` 注入模型上下文的 DSH 插件（记忆注入、会话级 context、prompt 变量、自动回忆）——DSH 组装的上下文到不了 Claude 眼前。
 - **结论**：想要 DSH 的记忆/上下文生态完整生效 → 用「deepseek 主模型 + Claude Code 委派」；主模型用 Claude Code → 把记忆交给 Claude Code 自己（`CLAUDE.md`、项目记忆等原生能力）。
 
+### Claude 自己的子代理现在会出现在界面里（`mirrorSubagents`）
+
+Claude Code 用 `Agent`/`Task` 工具自己拉子代理，这些子代理跑在本驱动为该步拉起的 CLI 进程内部。DSH 的子代理目录只认会话，而框架的进程外 subagent provider 不发布本地 child，所以这类子代理以前只留下启动卡片和一条 `claude-task` 后台任务，既没有转录也点不开。
+
+打开 `mirrorSubagents`（默认开启）后，每次子代理启动都会变成一个真实的 DSH 子会话：
+
+- 委派方会话记一条 `subagent/catalog`，于是子代理出现在会话头部的 agent 树里；
+- 子会话带子代理身份（`subagent/descriptor`）、以委派提示词作为第一条 user 消息，并把 SDK 转发的对话（`forwardSubagentText`：文本、思考、工具调用及其结果）写成转录；
+- 启动调用自己的结果（后台子代理则是它的 task notification）会收尾该子会话的 turn，并把子会话从活跃 store 里摘下，状态显示为已结束而不是一直在跑；
+- 子代理再拉子代理时，会嵌套在它自己下面。
+
+点开那一行就能看到子代理做了什么。委派方会话本身不会多出任何内容；镜像失败只记日志，绝不影响该轮。
+
 ### 委派任务为什么不出现在 agent 追踪 UI（顶部标签页 / list_agents）里
 
 `claude-code` subagent provider 是 `@deepseek-ai/dsh-subagent` 定义的**远程 provider**
@@ -611,6 +642,8 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 - 真要解决，需要在框架层给远程 provider 补一条可追踪的本地会话镜像（持久化远端 session id
   + 逐子 agent 的继续执行能力声明），工作量在 `@deepseek-ai/dsh-subagent`，不在本插件；
   详见该包 README「已知限制」里 ACP 那条的描述，两者需要的机制是同一件事。
+
+注意区分两种「子代理」：以上说的是 **DSH 的 `subagent` 工具把任务委派给 Claude Code**（远程 provider，没有本地 child）。而 **Claude 自己用 `Agent`/`Task` 拉起的子代理** 走的是本驱动的镜像（见上一节 `mirrorSubagents`），它们会作为 DSH 子会话出现在目录里。
 
 ## 合规与风险（如实）
 

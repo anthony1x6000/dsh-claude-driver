@@ -187,7 +187,7 @@ With `mirrorSubagents` (default on) every launch becomes a real DSH child Sessio
 
 - the delegating Session records a `subagent/catalog` row, so the subagent appears in the conversation header's agent tree;
 - the child Session carries the subagent's identity (`subagent/descriptor`), the delegation prompt as its first user message, and the SDK-forwarded conversation (`forwardSubagentText`: text, thinking, tool calls and their results) as its transcript;
-- the launch's own result — or, for a `run_in_background` agent, its task notification — closes the child's turn, and the child detaches from the live store then, so it reads as finished instead of running forever;
+- the launch's own result — or, for a `run_in_background` agent, its task notification — closes the child's turn; the child is an ordinary persisted session (registered with the profile's session persistence before its first event), so it can be reopened later, and it detaches from the live store once stored, so it reads as finished instead of running forever;
 - a subagent that starts subagents of its own nests them under itself.
 
 Open the row to read what the subagent did. Nothing is added to the delegating conversation, and a mirror failure is logged, never fatal to the turn.
@@ -616,7 +616,7 @@ Claude Code 用 `Agent`/`Task` 工具自己拉子代理，这些子代理跑在�
 
 - 委派方会话记一条 `subagent/catalog`，于是子代理出现在会话头部的 agent 树里；
 - 子会话带子代理身份（`subagent/descriptor`）、以委派提示词作为第一条 user 消息，并把 SDK 转发的对话（`forwardSubagentText`：文本、思考、工具调用及其结果）写成转录；
-- 启动调用自己的结果（后台子代理则是它的 task notification）会收尾该子会话的 turn，并把子会话从活跃 store 里摘下，状态显示为已结束而不是一直在跑；
+- 启动调用自己的结果（后台子代理则是它的 task notification）会收尾该子会话的 turn；子会话是普通的持久化会话（第一条事件写入前就已向 profile 的会话持久化层登记，之后仍可重新打开），存好之后才从活跃 store 里摘下，状态显示为已结束而不是一直在跑；
 - 子代理再拉子代理时，会嵌套在它自己下面。
 
 点开那一行就能看到子代理做了什么。委派方会话本身不会多出任何内容；镜像失败只记日志，绝不影响该轮。

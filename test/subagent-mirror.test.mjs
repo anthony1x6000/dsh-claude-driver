@@ -18,9 +18,11 @@ function fakeParent() {
   return parent
 }
 
-function harness({ store = true, prepareThrows = false, parent = fakeParent() } = {}) {
+function harness({ store = true, prepareThrows = false, persist = true, parent = fakeParent() } = {}) {
   const created = []
   const disposed = []
+  const ops = []
+  const stored = []
   const sessions = {
     prepare(_id, options) {
       if (prepareThrows) throw new Error('session store is down')
@@ -33,16 +35,37 @@ function harness({ store = true, prepareThrows = false, parent = fakeParent() } 
         origin: options?.meta?.origin,
         ...(options?.meta?.cwd === undefined ? {} : { cwd: options.meta.cwd }),
       }
+      const append = child.append
+      child.append = (type, data, opts) => {
+        ops.push(`append:${type}`)
+        return append(type, data, opts)
+      }
+      ops.push('prepare')
       created.push({ child, options })
       return child
     },
-    enter() { return () => { disposed.push('detach') } },
-    announce() {},
+    enter() {
+      ops.push('enter')
+      return () => { disposed.push('detach') }
+    },
+    announce() { ops.push('announce') },
+  }
+  const sessionPersistence = {
+    async create(header) {
+      ops.push('persist')
+      stored.push(header)
+      return { append() {}, close() {}, flush() {} }
+    },
   }
   const warnings = []
   const logger = { warn: (line) => { warnings.push(String(line)) } }
   const ctx = {
-    get: (name) => (store && name === 'sessions' ? sessions : undefined),
+    get: (name) => {
+      if (!store) return undefined
+      if (name === 'sessions') return sessions
+      if (name === 'sessionPersistence' && persist) return sessionPersistence
+      return undefined
+    },
     effect: (execute) => {
       const result = execute()
       if (result !== undefined && typeof result.next === 'function') {
@@ -53,7 +76,7 @@ function harness({ store = true, prepareThrows = false, parent = fakeParent() } 
     },
   }
   const mirror = createSubagentMirror({ ctx, parentSession: parent, logger })
-  return { parent, mirror, created, disposed, warnings, ctx, sessions }
+  return { parent, mirror, created, disposed, warnings, ctx, sessions, ops, stored }
 }
 
 const agentCall = (id, input = {}) => ({
@@ -100,13 +123,13 @@ const typesOf = (session) => session.snapshotEvents().map((event) => event.type)
 const eventsOf = (session, type) => session.snapshotEvents().filter((event) => event.type === type)
 const lastOf = (session, type) => eventsOf(session, type).at(-1)
 
-test('Agent and Task are the tools Claude starts subagents with', () => {
+test('Agent and Task are the tools Claude starts subagents with', async () => {
   assert.deepEqual([...CLAUDE_SUBAGENT_TOOLS].sort(), ['Agent', 'Task'])
 })
 
-test('a subagent launch becomes a child session with its prompt, linked from the parent catalog', () => {
+test('a subagent launch becomes a child session with its prompt, linked from the parent catalog', async () => {
   const { parent, mirror, created } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteAssistantMessage(agentCall('t1'))
   assert.equal(created.length, 1)
   const { child, options } = created[0]
   assert.deepEqual(options.meta, { parentSession: 'session-parent', origin: 'subagent', cwd: '/home/virt/Projects/work' })
@@ -123,26 +146,26 @@ test('a subagent launch becomes a child session with its prompt, linked from the
   assert.equal(catalog.data.label, 'Map the cost path')
 })
 
-test('a Task call mirrors, and non-subagent built-ins start nothing', () => {
+test('a Task call mirrors, and non-subagent built-ins start nothing', async () => {
   const { mirror, created } = harness()
-  mirror.noteAssistantMessage({
+  await mirror.noteAssistantMessage({
     ...agentCall('t1'),
     message: { id: 'm-task', model: 'claude-opus-4-5', content: [{ type: 'tool_use', id: 't1', name: 'Task', input: { description: 'Sweep tests', prompt: 'Run the suite' } }] },
   })
-  mirror.noteAssistantMessage({
+  await mirror.noteAssistantMessage({
     ...agentCall('t2'),
     message: { id: 'm-read', content: [{ type: 'tool_use', id: 't2', name: 'Read', input: { file_path: '/a' } }] },
   })
-  mirror.noteAssistantMessage({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-text', content: [{ type: 'text', text: 'thinking out loud' }] } })
+  await mirror.noteAssistantMessage({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-text', content: [{ type: 'text', text: 'thinking out loud' }] } })
   assert.equal(created.length, 1)
   assert.equal(lastOf(created[0].child, 'subagent/descriptor').data.label, 'Sweep tests')
 })
 
-test('forwarded subagent text, thinking and tool calls land in the child transcript', () => {
+test('forwarded subagent text, thinking and tool calls land in the child transcript', async () => {
   const { parent, mirror, created } = harness()
   const parentBefore = parent.snapshotEvents().length
-  mirror.noteAssistantMessage(agentCall('t1'))
-  mirror.noteAssistantMessage(subAssistant('t1', [
+  await mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteAssistantMessage(subAssistant('t1', [
     { type: 'text', text: 'Reading the crate now.' },
     { type: 'thinking', thinking: 'the hot path is in flush' },
     { type: 'tool_use', id: 'tool-a', name: 'Grep', input: { pattern: 'flush' } },
@@ -164,15 +187,15 @@ test('forwarded subagent text, thinking and tool calls land in the child transcr
   assert.deepEqual(typesOf(parent).slice(parentBefore), ['subagent/catalog'])
 })
 
-test('a subagent tool result answers its own call and keeps the error flag', () => {
+test('a subagent tool result answers its own call and keeps the error flag', async () => {
   const { mirror, created } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
-  mirror.noteAssistantMessage(subAssistant('t1', [
+  await mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteAssistantMessage(subAssistant('t1', [
     { type: 'tool_use', id: 'tool-a', name: 'Grep', input: { pattern: 'flush' } },
     { type: 'tool_use', id: 'tool-b', name: 'Bash', input: { command: 'false' } },
   ]))
-  mirror.noteUserMessage(subResult('t1', 'tool-a', [{ type: 'text', text: 'no matches' }]))
-  mirror.noteUserMessage(subResult('t1', 'tool-b', [{ type: 'text', text: 'exit 1' }], true))
+  await mirror.noteUserMessage(subResult('t1', 'tool-a', [{ type: 'text', text: 'no matches' }]))
+  await mirror.noteUserMessage(subResult('t1', 'tool-b', [{ type: 'text', text: 'exit 1' }], true))
   const child = created[0].child
   const results = eventsOf(child, 'tool/result')
   assert.equal(results.length, 2)
@@ -186,11 +209,11 @@ test('a subagent tool result answers its own call and keeps the error flag', () 
   assert.deepEqual(results[1].sourceEventSeqs, [callSeqs[1]])
 })
 
-test('the launch result closes the child turn without duplicating forwarded text', () => {
+test('the launch result closes the child turn without duplicating forwarded text', async () => {
   const { mirror, created, disposed } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
-  mirror.noteAssistantMessage(subAssistant('t1', [{ type: 'text', text: 'The hot path is flush().' }]))
-  mirror.noteUserMessage(launchResult('t1', 'The hot path is flush().'))
+  await mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteAssistantMessage(subAssistant('t1', [{ type: 'text', text: 'The hot path is flush().' }]))
+  await mirror.noteUserMessage(launchResult('t1', 'The hot path is flush().'))
   const child = created[0].child
   const texts = eventsOf(child, 'assistant/message').map((event) => event.data.message.content.map((block) => block.text).join(''))
   assert.deepEqual(texts, ['The hot path is flush().'])
@@ -199,10 +222,10 @@ test('the launch result closes the child turn without duplicating forwarded text
   assert.deepEqual(disposed, ['effect'])
 })
 
-test('without forwarded text the launch result becomes the child\'s closing message', () => {
+test('without forwarded text the launch result becomes the child\'s closing message', async () => {
   const { mirror, created } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
-  mirror.noteUserMessage(launchResult('t1', 'Final report: flush dominates.'))
+  await mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteUserMessage(launchResult('t1', 'Final report: flush dominates.'))
   const child = created[0].child
   const assistant = eventsOf(child, 'assistant/message')
   assert.equal(assistant.length, 1)
@@ -210,32 +233,32 @@ test('without forwarded text the launch result becomes the child\'s closing mess
   assert.deepEqual(eventsOf(child, 'turn/end')[0].data.reason, { kind: 'completed' })
 })
 
-test('a background launch stays open until its task notification settles it', () => {
+test('a background launch stays open until its task notification settles it', async () => {
   const { mirror, created } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
-  mirror.noteUserMessage(launchResult('t1', 'Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a8950731a30b24e7b'))
+  await mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteUserMessage(launchResult('t1', 'Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a8950731a30b24e7b'))
   const child = created[0].child
   assert.equal(eventsOf(child, 'turn/end').length, 0)
-  mirror.noteSystemMessage({ type: 'system', subtype: 'task_started', tool_use_id: 't1', task_id: 'task-1' })
-  mirror.noteSystemMessage({ type: 'system', subtype: 'task_notification', task_id: 'task-1', status: 'completed', summary: 'Mapped the flush path' })
+  await mirror.noteSystemMessage({ type: 'system', subtype: 'task_started', tool_use_id: 't1', task_id: 'task-1' })
+  await mirror.noteSystemMessage({ type: 'system', subtype: 'task_notification', task_id: 'task-1', status: 'completed', summary: 'Mapped the flush path' })
   const [end] = eventsOf(child, 'turn/end')
   assert.deepEqual(end.data.reason, { kind: 'completed' })
   assert.equal(eventsOf(child, 'assistant/message').at(-1).data.message.content[0].text, 'Mapped the flush path')
 })
 
-test('a failed background task closes the mirror as interrupted', () => {
+test('a failed background task closes the mirror as interrupted', async () => {
   const { mirror, created } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
-  mirror.noteUserMessage(launchResult('t1', 'Async agent launched successfully.'))
-  mirror.noteSystemMessage({ type: 'system', subtype: 'task_started', tool_use_id: 't1', task_id: 'task-2' })
-  mirror.noteSystemMessage({ type: 'system', subtype: 'task_notification', task_id: 'task-2', status: 'failed', summary: 'too many turns' })
+  await mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteUserMessage(launchResult('t1', 'Async agent launched successfully.'))
+  await mirror.noteSystemMessage({ type: 'system', subtype: 'task_started', tool_use_id: 't1', task_id: 'task-2' })
+  await mirror.noteSystemMessage({ type: 'system', subtype: 'task_notification', task_id: 'task-2', status: 'failed', summary: 'too many turns' })
   const child = created[0].child
   assert.deepEqual(eventsOf(child, 'turn/end')[0].data.reason, { kind: 'interrupted' })
 })
 
-test('mirrors still open at run end close as interrupted', () => {
+test('mirrors still open at run end close as interrupted', async () => {
   const { mirror, created, disposed } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteAssistantMessage(agentCall('t1'))
   mirror.finishAll()
   const child = created[0].child
   assert.deepEqual(eventsOf(child, 'turn/end')[0].data, { turn: 1, reason: { kind: 'interrupted' } })
@@ -244,24 +267,24 @@ test('mirrors still open at run end close as interrupted', () => {
   assert.equal(eventsOf(child, 'turn/end').length, 1)
 })
 
-test('replayed protocol messages never duplicate transcript rows', () => {
+test('replayed protocol messages never duplicate transcript rows', async () => {
   const { mirror, created } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteAssistantMessage(agentCall('t1'))
   const forwarded = subAssistant('t1', [{ type: 'tool_use', id: 'tool-a', name: 'Grep', input: { pattern: 'x' } }], 'sub-1')
-  mirror.noteAssistantMessage(forwarded)
-  mirror.noteAssistantMessage(forwarded)
-  mirror.noteUserMessage(subResult('t1', 'tool-a', 'hit'))
-  mirror.noteUserMessage(subResult('t1', 'tool-a', 'hit'))
+  await mirror.noteAssistantMessage(forwarded)
+  await mirror.noteAssistantMessage(forwarded)
+  await mirror.noteUserMessage(subResult('t1', 'tool-a', 'hit'))
+  await mirror.noteUserMessage(subResult('t1', 'tool-a', 'hit'))
   const child = created[0].child
   assert.equal(eventsOf(child, 'assistant/message').length, 1)
   assert.equal(eventsOf(child, 'tool/call').length, 1)
   assert.equal(eventsOf(child, 'tool/result').length, 1)
 })
 
-test('a subagent that starts a subagent nests under its own session', () => {
+test('a subagent that starts a subagent nests under its own session', async () => {
   const { mirror, created } = harness()
-  mirror.noteAssistantMessage(agentCall('outer'))
-  mirror.noteAssistantMessage(subAssistant('outer', [{
+  await mirror.noteAssistantMessage(agentCall('outer'))
+  await mirror.noteAssistantMessage(subAssistant('outer', [{
     type: 'tool_use',
     id: 'inner',
     name: 'Agent',
@@ -275,26 +298,49 @@ test('a subagent that starts a subagent nests under its own session', () => {
   assert.equal(catalog.data.label, 'Inner sweep')
 })
 
-test('no session service, or a store that refuses, is logged and never thrown', () => {
+test('the child session is stored before its first event, so it survives detach', async () => {
+  const { mirror, created, ops, stored } = harness()
+  await mirror.noteAssistantMessage(agentCall('t1'))
+  assert.equal(stored.length, 1)
+  assert.equal(stored[0].id, created[0].child.id)
+  // Ordering matters: the persistence backend routes live events by session id,
+  // so a created writer must exist before the first append or the transcript is
+  // dropped and the session disappears when the mirror detaches it.
+  assert.deepEqual(ops.slice(0, 5), ['prepare', 'enter', 'announce', 'persist', 'append:subagent/descriptor'])
+  assert.ok(ops.indexOf('persist') < ops.indexOf('append:user/message'))
+})
+
+test('without a persistence backend the session stays live instead of vanishing', async () => {
+  const { mirror, created, disposed } = harness({ persist: false })
+  await mirror.noteAssistantMessage(agentCall('t1'))
+  await mirror.noteUserMessage(launchResult('t1', 'done'))
+  assert.equal(created.length, 1)
+  assert.deepEqual(eventsOf(created[0].child, 'turn/end')[0].data.reason, { kind: 'completed' })
+  // A live-only session has no stored copy: detaching it would erase the only
+  // evidence of the subagent, so the mirror leaves it in the store.
+  assert.deepEqual(disposed, [])
+})
+
+test('no session service, or a store that refuses, is logged and never thrown', async () => {
   const bare = harness({ store: false })
-  bare.mirror.noteAssistantMessage(agentCall('t1'))
-  bare.mirror.noteUserMessage(launchResult('t1', 'done'))
+  await bare.mirror.noteAssistantMessage(agentCall('t1'))
+  await bare.mirror.noteUserMessage(launchResult('t1', 'done'))
   bare.mirror.finishAll()
   assert.equal(bare.created.length, 0)
   assert.equal(bare.mirror.launches.size, 0)
 
   const broken = harness({ prepareThrows: true })
-  assert.doesNotThrow(() => broken.mirror.noteAssistantMessage(agentCall('t1')))
+  await broken.mirror.noteAssistantMessage(agentCall('t1')) // logged, never thrown
   assert.equal(broken.created.length, 0)
   assert.ok(broken.warnings.some((line) => line.includes('session not opened')))
 })
 
-test('top-level traffic that launches no subagent is ignored', () => {
+test('top-level traffic that launches no subagent is ignored', async () => {
   const { mirror, created, parent } = harness()
   const before = parent.snapshotEvents().length
-  mirror.noteAssistantMessage({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm1', content: [{ type: 'text', text: 'hi' }] } })
-  mirror.noteUserMessage(launchResult('unknown', 'nothing'))
-  mirror.noteSystemMessage({ type: 'system', subtype: 'task_notification', task_id: 'task-9', status: 'completed' })
+  await mirror.noteAssistantMessage({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm1', content: [{ type: 'text', text: 'hi' }] } })
+  await mirror.noteUserMessage(launchResult('unknown', 'nothing'))
+  await mirror.noteSystemMessage({ type: 'system', subtype: 'task_notification', task_id: 'task-9', status: 'completed' })
   assert.equal(created.length, 0)
   assert.equal(parent.snapshotEvents().length, before)
 })

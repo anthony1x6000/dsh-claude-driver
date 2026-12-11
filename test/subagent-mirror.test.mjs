@@ -113,9 +113,10 @@ test('a subagent launch becomes a child session with its prompt, linked from the
   const [descriptor] = eventsOf(child, 'subagent/descriptor')
   assert.deepEqual(descriptor.data, { version: 3, mode: 'one-shot', provider: 'claude-code', label: 'Map the cost path' })
   assert.deepEqual(typesOf(child), ['subagent/descriptor', 'turn/start', 'step/start', 'user/message'])
+  // user/message data IS the message (there is no outer `message` field).
   const [prompt] = eventsOf(child, 'user/message')
-  assert.equal(prompt.data.message.content[0].text, 'Read the crate and report the hot path')
-  assert.equal(prompt.data.message.source.kind, 'user')
+  assert.equal(prompt.data.content[0].text, 'Read the crate and report the hot path')
+  assert.equal(prompt.data.source.kind, 'user')
   const [catalog] = eventsOf(parent, 'subagent/catalog')
   assert.equal(catalog.data.childId, child.id)
   assert.equal(catalog.data.mode, 'one-shot')
@@ -139,8 +140,8 @@ test('a Task call mirrors, and non-subagent built-ins start nothing', () => {
 
 test('forwarded subagent text, thinking and tool calls land in the child transcript', () => {
   const { parent, mirror, created } = harness()
-  mirror.noteAssistantMessage(agentCall('t1'))
   const parentBefore = parent.snapshotEvents().length
+  mirror.noteAssistantMessage(agentCall('t1'))
   mirror.noteAssistantMessage(subAssistant('t1', [
     { type: 'text', text: 'Reading the crate now.' },
     { type: 'thinking', thinking: 'the hot path is in flush' },

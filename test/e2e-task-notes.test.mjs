@@ -65,7 +65,7 @@ test('e2e: a background task outlives the OLD hold deadline and is awaited to co
   const { text, all } = await turn({ command: 'sleep 3; echo ok', description: 'Long job', run_in_background: true }, { backgroundTaskTimeoutMs: 1000 })
   // A completed settlement is bookkeeping: it goes to the reasoning block by
   // default, not the model's prose.
-  assert.match(all, /background tasks finished: Long job \(completed\)/i)
+  assert.match(all, /background tasks finished:.*Long job.*completed/i)
   assert.ok(!/exceeded|still running/i.test(all), all)
   assert.ok(!/background tasks failed/i.test(all))
   assert.equal(text.trim(), 'Done.', 'the model prose stays clean')

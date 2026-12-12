@@ -21,19 +21,24 @@ window.__ModuleLoader__.load({
 
 		// Same metrics and DSW tokens as the OpenCode Go meter: an inline pill in the
 		// dock row, and a body-portalled fixed card that cannot overlap its neighbours.
+		// Squeeze contract, matching the shipped pills: the anchor may shrink, the
+		// window names ellipsize, and the pill clips the rest — nowrap text must
+		// never spill over a neighbouring pill on a thin window.
 		const BAR_CSS = [
 			".cdb_anchor{min-width:0;font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));display:inline-flex}",
-			".cdb_pill{box-sizing:border-box;border-radius:var(--dsw-radius-sm);max-width:100%;color:var(--dsw-alias-label-tertiary);font:inherit;font-variant-numeric:tabular-nums;line-height:inherit;white-space:nowrap;background:0 0;border:none;align-items:center;gap:6px;padding:1px 8px;display:inline-flex;cursor:pointer}",
+			".cdb_pill{box-sizing:border-box;border-radius:var(--dsw-radius-sm);max-width:100%;min-width:0;overflow:hidden;color:var(--dsw-alias-label-tertiary);font:inherit;font-variant-numeric:tabular-nums;line-height:inherit;white-space:nowrap;background:0 0;border:none;align-items:center;gap:6px;padding:1px 8px;display:inline-flex;cursor:pointer}",
 			".cdb_pill:hover,.cdb_pill[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}",
-			".cdb_mark{align-items:center;gap:5px;display:inline-flex}",
+			".cdb_mark{align-items:center;gap:5px;display:inline-flex;flex:none}",
 			".cdb_dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-brand-primary);flex:none}",
-			".cdb_seg{align-items:center;gap:5px;display:inline-flex}",
+			".cdb_seg{align-items:center;gap:5px;display:inline-flex;min-width:0}",
+			".cdb_name{min-width:0;overflow:hidden;text-overflow:ellipsis}",
+			".cdb_pct{flex:none}",
 			".cdb_ring{flex:none}",
 			".cdb_ring_track{fill:none;stroke:var(--dsw-alias-border-l3);stroke-width:2px}",
 			".cdb_ring_fill{fill:none;stroke:var(--dsw-alias-label-tertiary);stroke-width:2px;stroke-linecap:round;transition:stroke-dasharray .35s ease}",
 			".cdb_ring_fill[data-tone=warn]{stroke:var(--dsw-alias-state-warn-primary)}",
 			".cdb_ring_fill[data-tone=danger]{stroke:var(--dsw-alias-state-error-primary)}",
-			".cdb_sep{color:var(--dsw-alias-separator-primary);margin:0 2px}",
+			".cdb_sep{color:var(--dsw-alias-separator-primary);margin:0 2px;flex:none}",
 			".cdb_panel{position:fixed;z-index:1100;box-sizing:border-box;border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-menu);width:max-content;min-width:min(300px,100vw - 24px);max-width:min(440px,100vw - 24px);backdrop-filter:var(--dsw-menu-backdrop-filter);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-secondary);cursor:default;border:0;padding:16px;font-size:12px;line-height:18px;outline:none}",
 			".cdb_panel_title{margin-bottom:8px;font-weight:500;color:var(--dsw-alias-label-primary)}",
 			".cdb_panel_rule{border-top:1px solid var(--dsw-alias-border-l2);margin-bottom:10px}",
@@ -318,7 +323,7 @@ window.__ModuleLoader__.load({
 				const segments = [];
 				bar.windows.forEach((w, i) => {
 					if (i > 0) segments.push(h("span", { key: `sep-${w.key}`, className: "cdb_sep", "aria-hidden": true }, "·"));
-					segments.push(h("span", { key: w.key, className: "cdb_seg" }, h("span", null, w.label), h(Ring, { percent: w.percent, tone: w.tone }), h("span", null, `${w.percent}%`)));
+					segments.push(h("span", { key: w.key, className: "cdb_seg" }, h("span", { className: "cdb_name" }, w.label), h(Ring, { percent: w.percent, tone: w.tone }), h("span", { className: "cdb_pct" }, `${w.percent}%`)));
 				});
 
 				const rows = [];

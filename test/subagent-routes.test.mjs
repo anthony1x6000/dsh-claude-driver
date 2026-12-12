@@ -48,18 +48,54 @@ function fakeLlm(
 
 const fakeCtx = (llm) => ({ logger: { info() {}, warn() {} }, get: (name) => (name === 'llm' ? llm : undefined) })
 
+// Repro (session-ab9cce6c): a session born on claude-code recorded only the
+// DeepSeek route, then switched to opencode-go/muse-ember and could no longer
+// launch claude-code/sonnet children (`is not allowed for this Session`).
+// The default seeded policy must therefore authorize BOTH directions: every
+// model the opencode-go route serves, plus the Claude aliases, so a later
+// provider switch keeps cross-model subagents working.
+const DEFAULT_ROUTES = [
+  { provider: 'opencode-go', model: DEEPSEEK_PREFERRED_MODEL },
+  { provider: 'opencode-go', model: 'deepseek-v4' },
+  { provider: 'opencode-go', model: 'hy4' },
+  { provider: 'claude-code', model: 'sonnet' },
+  { provider: 'claude-code', model: 'opus' },
+  { provider: 'claude-code', model: 'haiku' },
+  { provider: 'claude-code', model: 'fable' },
+]
+
 test('a plain session is authorized for the DeepSeek child route delegate defaults to', async () => {
   const session = realShapedSession([['turn/start', { turn: 1 }]])
   const result = await seedSubagentModelSelection(fakeCtx(fakeLlm()), { session })
   assert.equal(result.seeded, true)
-  assert.deepEqual(policyOf(session).data.allowedModels, [{ provider: 'opencode-go', model: DEEPSEEK_PREFERRED_MODEL }])
+  assert.deepEqual(policyOf(session).data.allowedModels, DEFAULT_ROUTES)
+})
+
+test('the default policy covers claude->opencode and opencode->claude routes', async () => {
+  const routes = await resolveSubagentModelRoutes(fakeLlm(), {})
+  assert.deepEqual(routes, DEFAULT_ROUTES)
+  // The exact launches from the repro and its mirror image.
+  assert.ok(routes.some((r) => r.provider === 'claude-code' && r.model === 'sonnet'))
+  assert.ok(routes.some((r) => r.provider === 'opencode-go' && r.model === 'hy4'))
+})
+
+test('without an opencode-go provider the Claude aliases still seed', async () => {
+  const routes = await resolveSubagentModelRoutes(fakeLlm({ 'claude-code': ['sonnet', 'opus'] }), {})
+  assert.deepEqual(routes, [
+    { provider: 'claude-code', model: 'sonnet' },
+    { provider: 'claude-code', model: 'opus' },
+    { provider: 'claude-code', model: 'haiku' },
+    { provider: 'claude-code', model: 'fable' },
+  ])
 })
 
 test('the DeepSeek route is found without reading the Claude catalog', async () => {
   const llm = fakeLlm()
   const session = realShapedSession()
   await seedSubagentModelSelection(fakeCtx(llm), { session })
-  assert.deepEqual(llm.calls, ['opencode-go'], 'the rank-0 scan stops at the first provider that has it')
+  // Twice for the one resolution: the rank-0 scan, then the cross-model
+  // enumeration of the same catalog. The Claude catalog is never read.
+  assert.deepEqual(llm.calls, ['opencode-go', 'opencode-go'], 'the rank-0 scan stops at the first provider that has it')
 })
 
 test('an existing policy is never replaced or duplicated', async () => {
@@ -101,7 +137,15 @@ test('delegateModels is the fallback preference order', async () => {
   const session = realShapedSession()
   const settings = { delegateModels: ['opencode-go/hy4'] }
   await seedSubagentModelSelection(fakeCtx(fakeLlm()), { session, settings })
-  assert.deepEqual(routeLines(session), ['opencode-go/hy4', DEEPSEEK_ROUTE])
+  assert.deepEqual(routeLines(session), [
+    'opencode-go/hy4',
+    DEEPSEEK_ROUTE,
+    'opencode-go/deepseek-v4',
+    'claude-code/sonnet',
+    'claude-code/opus',
+    'claude-code/haiku',
+    'claude-code/fable',
+  ])
 })
 
 test('a bare model id in an explicit allowlist is resolved against the catalog', async () => {
@@ -156,12 +200,14 @@ test('the catalog is read once per mounted configuration', async () => {
   const settings = {}
   await seedSubagentModelSelection(ctx, { session: realShapedSession(), settings })
   await seedSubagentModelSelection(ctx, { session: realShapedSession(), settings })
-  assert.deepEqual(llm.calls, ['opencode-go'])
+  // One resolution total (two reads of the opencode-go catalog inside it);
+  // the second session reuses the cache.
+  assert.deepEqual(llm.calls, ['opencode-go', 'opencode-go'])
 })
 
 test('resolveSubagentModelRoutes returns detached exact routes', async () => {
   const routes = await resolveSubagentModelRoutes(fakeLlm(), {})
-  assert.deepEqual(routes, [{ provider: 'opencode-go', model: DEEPSEEK_PREFERRED_MODEL }])
+  assert.deepEqual(routes, DEFAULT_ROUTES)
   assert.equal(hasSubagentModelSelectionPolicy(realShapedSession()), false)
 })
 
@@ -185,7 +231,7 @@ test('a claude-code turn backfills the policy before the request', async () => {
     { provider: 'claude-code', model: 'sonnet', messages: [{ role: 'user', content: [{ type: 'text', text: 'q' }] }] },
     { resumeChain: false, queryImpl },
   )) void _
-  assert.deepEqual(routeLines(session), [DEEPSEEK_ROUTE], readSessionEvents(session).map((event) => event.type).join())
+  assert.deepEqual(routeLines(session), DEFAULT_ROUTES.map(routeLine), readSessionEvents(session).map((event) => event.type).join())
 })
 
 test('an internal one-shot call does not touch the session policy', async () => {

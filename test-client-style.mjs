@@ -81,6 +81,15 @@ const css = styleTags[0].textContent;
 assert.match(css, /_thinkBody/, "cap must target the stable _thinkBody suffix, not a build hash");
 assert.match(css, /max-height:var\(--claude-driver-think-max-height,\s*\d+px\)/, "height must be tunable via CSS variable with a px default");
 assert.match(css, /overflow-y:auto/, "capped box must scroll, not clip");
+// A squeezed dock must shrink this pill (window names ellipsize first), never
+// spill its nowrap text over the neighbouring pill.
+assert.match(css, /\.cdb_pill\{[^}]*min-width:0[^}]*overflow:hidden/, "pill must be allowed to shrink and clip its contents");
+assert.match(css, /\.cdb_seg\{[^}]*min-width:0/, "segments must be allowed to shrink below their content");
+assert.match(css, /\.cdb_name\{[^}]*min-width:0[^}]*overflow:hidden[^}]*text-overflow:ellipsis/, "window names must ellipsize when squeezed");
+assert.match(css, /\.cdb_pct\{[^}]*flex:none/, "percentages must stay readable while names shrink");
+assert.match(css, /\.cdb_mark\{[^}]*flex:none/, "the brand mark must stay put while segments shrink");
+assert.match(source, /className: "cdb_name"/, "segments must render their label with the shrinkable name class");
+assert.match(source, /className: "cdb_pct"/, "segments must render their percentage with the pinned class");
 assert.equal(styleTags[0].dataset.plugin, "dsh-claude-driver", "style tag must carry the plugin marker the module system claims");
 assert.ok(listeners.includes("scroll"), "follow-the-tail must track user scroll to know when to unpin");
 

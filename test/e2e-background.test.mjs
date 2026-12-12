@@ -60,7 +60,7 @@ function mount(jobs) {
     jobs,
   }
   let handler
-  apply({ logger: { info() {}, warn() {} }, on: (e, fn) => { if (e === 'llm/stream') handler = fn }, get: (n) => services[n] }, { cwd: work, resumeChain: false, backgroundTaskTimeoutMs: 60000 })
+  apply({ logger: { info() {}, warn() {} }, on: (e, fn) => { if (e === 'llm/stream') handler = fn }, get: (n) => services[n] }, { cwd: work, resumeChain: false })
   return async (command) => {
     const chunks = []
     const messages = [{ role: 'user', content: [{ type: 'text', text: `go RUN<<${command}>>` }] }]

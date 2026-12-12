@@ -275,7 +275,7 @@ const textOf = (chunks) =>
 {
   const fs = memfs()
   const opts = { fs, stateDir: STATE_DIR, claudeHome: CLAUDE_HOME }
-  await run({ harvestOptions: opts, backgroundTaskTimeoutMs: 50 }, [
+  await run({ harvestOptions: opts }, [
     { type: 'system', subtype: 'background_tasks_changed', session_id: 'live-1', tasks: [{ task_id: 't1', description: 'report' }] },
     { type: 'result', subtype: 'success', session_id: 'live-1', result: 'done', usage: {} },
     { type: 'system', subtype: 'background_tasks_changed', session_id: 'live-1', tasks: [] },
@@ -288,7 +288,7 @@ const textOf = (chunks) =>
 {
   const fs = memfs()
   const opts = { fs, stateDir: STATE_DIR, claudeHome: CLAUDE_HOME }
-  await run({ harvestOptions: opts, backgroundTaskTimeoutMs: 30 }, [
+  await run({ harvestOptions: opts }, [
     { type: 'system', subtype: 'background_tasks_changed', session_id: 'stuck-1', tasks: [{ task_id: 't1', description: 'endless report' }] },
     { type: 'result', subtype: 'success', session_id: 'stuck-1', result: 'done', usage: {} },
     200,

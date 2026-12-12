@@ -59,10 +59,16 @@ test('e2e: a background command that succeeds is reported once, as finished', op
   assert.ok(!/background tasks failed/i.test(all))
 })
 
-test('e2e: a background task still running at the turn deadline is "possibly terminated", never "failed"', opts, async () => {
-  const { text } = await turn({ command: 'sleep 60', description: 'Long job', run_in_background: true }, { backgroundTaskTimeoutMs: 3000 })
-  assert.match(text, /exceeded the 3s hold.*Long job/)
-  assert.ok(!/background tasks failed/i.test(text))
+test('e2e: a background task outlives the OLD hold deadline and is awaited to completion', opts, async () => {
+  // A profile may still carry `backgroundTaskTimeoutMs` from an older release.
+  // It must be inert: the driver now waits for the task instead of killing it.
+  const { text, all } = await turn({ command: 'sleep 3; echo ok', description: 'Long job', run_in_background: true }, { backgroundTaskTimeoutMs: 1000 })
+  // A completed settlement is bookkeeping: it goes to the reasoning block by
+  // default, not the model's prose.
+  assert.match(all, /background tasks finished:.*Long job.*completed/i)
+  assert.ok(!/exceeded|still running/i.test(all), all)
+  assert.ok(!/background tasks failed/i.test(all))
+  assert.equal(text.trim(), 'Done.', 'the model prose stays clean')
 })
 
 test('e2e: interrupting the turn ends the task and says so; it does not claim it is still running', opts, async () => {

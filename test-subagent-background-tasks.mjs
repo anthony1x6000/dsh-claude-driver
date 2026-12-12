@@ -117,19 +117,19 @@ async function run(settings, messages) {
   assert.equal(outcome.stopReason, 'completed', 'still a successful run')
 }
 
-// --- deadline lapses: finish and say so -----------------------------------------
+// --- the old hold deadline is gone: background work is always drained ----------
 {
   const { outcome, text } = await run({ backgroundTaskTimeoutMs: 1 }, [
     bg([{ task_id: 't1', type: 'shell', description: 'long job' }]),
     assistant('ok'),
     result('ok'),
-    20, // sleep past the 1ms deadline
-    bg([{ task_id: 't1', type: 'shell', description: 'long job' }]),
-    notif('completed', 'never observed'),
+    20, // well past the old 1ms deadline
+    notif('completed', 'build finished'),
+    bg([]),
   ])
-  assert.ok(text.includes('hold'), 'timeout narrated')
-  assert.ok(!text.includes('never observed'), 'stopped draining at the deadline')
-  assert.equal(outcome.stopReason, 'completed', 'timeout is not a run failure')
+  assert.ok(text.includes('build finished (completed)'), 'the task stayed alive and its outcome was collected')
+  assert.ok(!/hold/i.test(text), 'no deadline narration')
+  assert.equal(outcome.stopReason, 'completed', 'the wait is not a run failure')
 }
 
 // --- a failing run is unaffected by the background bookkeeping -----------------

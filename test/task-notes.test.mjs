@@ -49,13 +49,13 @@ test('a task the user/CLI STOPPED is reported as stopped, not as failed', async 
 })
 
 test('a task the DRIVER stopped at the end of the turn is not reported as a failure', async () => {
-  const bad = renderBackgroundNotes([{ taskId: 'b1', status: 'stopped', summary: 'Dev server', byDriver: true }], [], false, 0)
+  const bad = renderBackgroundNotes([{ taskId: 'b1', status: 'stopped', summary: 'Dev server', byDriver: true }], [])
   assert.ok(!bad.alert, bad.alert)
 })
 
-test('a task still running at the deadline is reported as possibly terminated, not failed', () => {
-  const n = renderBackgroundNotes([], [{ task_id: 'b1', description: 'Long job' }], true, 3000)
-  assert.match(n.alert, /exceeded the 3s hold/)
+test('a task still running when the stream ends is reported as still running, not failed', () => {
+  const n = renderBackgroundNotes([], [{ task_id: 'b1', description: 'Long job' }])
+  assert.match(n.alert, /still running: Long job/)
   assert.ok(!/background tasks failed/i.test(n.alert))
 })
 
@@ -64,7 +64,7 @@ test('mixed outcomes: completed ones are info, stopped/failed are separate, noth
     { taskId: 'a', status: 'completed', summary: 'Build' },
     { taskId: 'b', status: 'failed', summary: 'Tests' },
     { taskId: 'c', status: 'stopped', summary: 'Server' },
-  ], [], false, 0)
+  ], [])
   assert.match(n.info, /Build/)
   assert.match(n.alert, /background tasks failed: Tests/i)
   assert.match(n.alert, /background tasks stopped: Server/i)
@@ -108,13 +108,13 @@ test('a user interrupt does not claim the background task is "still running": it
 })
 
 test('renderBackgroundNotes says a task was ended with the turn when the run was interrupted', () => {
-  const n = renderBackgroundNotes([], [{ task_id: 'b1', description: 'Dev server' }], false, 0, { interrupted: true })
+  const n = renderBackgroundNotes([], [{ task_id: 'b1', description: 'Dev server' }], { interrupted: true })
   assert.ok(!/still running/i.test(n.alert))
   assert.match(n.alert, /Dev server/)
 })
 
 test('with no interrupt and no deadline, an unfinished task is still reported as running (unchanged)', () => {
-  const n = renderBackgroundNotes([], [{ task_id: 'b1', description: 'Dev server' }], false, 0)
+  const n = renderBackgroundNotes([], [{ task_id: 'b1', description: 'Dev server' }])
   assert.match(n.alert, /still running/i)
 })
 
@@ -157,7 +157,7 @@ test('a subagent\'s inner task is not listed or reported as its own background t
 
 test('only top-level tasks count as "still running" at the end of the turn', async () => {
   const live = { type: 'system', subtype: 'background_tasks_changed', session_id: 's', tasks: [{ task_id: 'b0', description: 'Subagent' }, { task_id: 'in1', description: 'Inner step', parent_task_id: 'b0' }] }
-  const { text } = await run([live], { backgroundTaskTimeoutMs: 400 })
+  const { text } = await run([live])
   assert.match(text, /Subagent/)
   assert.ok(!/Inner step/.test(text), text)
 })

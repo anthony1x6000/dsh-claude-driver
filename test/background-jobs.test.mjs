@@ -143,13 +143,15 @@ test('a task that silently leaves the live set settles as completed', async () =
   assert.equal((await jobs.records[0].done).status, 'completed')
 })
 
-test('a task still running when the run is torn down settles as killed, never left dangling', async () => {
+test('a task still running when the CLI stream ends settles as killed, never left dangling', async () => {
   const jobs = fakeJobs()
-  const chunks = await run(harness({ jobs }), [live(T('t1', 'forever')), assistant('x'), result(), 60_000], { backgroundTaskTimeoutMs: 150 })
+  // No deadline: the CLI stream simply ends with the task still live (the CLI
+  // died on its own). The mirror must still settle the job, not leave it open.
+  const chunks = await run(harness({ jobs }), [live(T('t1', 'forever')), assistant('x'), result()])
   const outcome = await Promise.race([jobs.records[0].done, new Promise((_, rej) => setTimeout(() => rej(new Error('job left dangling')), 3000))])
   assert.equal(outcome.status, 'killed')
   assert.match(outcome.detail, /ended|torn down|timed out|stopped/i)
-  assert.match(textOf(chunks), /forever/, 'the existing text narration is still emitted')
+  assert.match(textOf(chunks), /forever/, 'the still-running narration is emitted')
 })
 
 test('the output file written by the task is attached to the job at settlement', async () => {

@@ -69,28 +69,28 @@ const textOf = (chunks) => chunks.filter((c) => c.type === 'text-delta').map((c)
 const reasoningOf = (chunks) => chunks.filter((c) => c.type === 'reasoning-delta').map((c) => c.text).join('')
 
 // --- renderBackgroundNote shape ------------------------------------------------
-assert.equal(renderBackgroundNote([], [], false, 1000), '', 'nothing to report → no note')
+assert.equal(renderBackgroundNote([], []), '', 'nothing to report → no note')
 assert.ok(
-  renderBackgroundNote([{ status: 'completed', summary: 'build' }], [], false, 1000).includes('build (completed)'),
+  renderBackgroundNote([{ status: 'completed', summary: 'build' }], []).includes('build (completed)'),
   'settled task named with its status',
 )
 assert.ok(
-  renderBackgroundNote([], [{ task_id: 'x', description: 'long job' }], true, 60000).includes('60s'),
-  'timeout note carries the cap in seconds',
+  renderBackgroundNote([], [{ task_id: 'x', description: 'long job' }]).includes('still running'),
+  'still-running note when the stream ended early',
 )
 assert.ok(
-  renderBackgroundNote([], [{ task_id: 'x', description: 'long job' }], false, 60000).includes('still running'),
-  'still-running note when the stream ended early',
+  renderBackgroundNote([], [{ task_id: 'x', description: 'long job' }], { interrupted: true }).includes('Turn interrupted'),
+  'interrupted note says the tasks ended with the turn',
 )
 
 // --- renderBackgroundNotes: severity split for the main session ----------------
 {
-  const notes = renderBackgroundNotes([{ status: 'completed', summary: 'build' }], [], false, 1000)
+  const notes = renderBackgroundNotes([{ status: 'completed', summary: 'build' }], [])
   assert.ok(notes.info.includes('build (completed)'), 'completed settlement goes to info')
   assert.equal(notes.alert, '', 'all-completed → no alert')
 }
 {
-  const notes = renderBackgroundNotes([{ status: 'failed', summary: 'deploy' }], [], false, 1000)
+  const notes = renderBackgroundNotes([{ status: 'failed', summary: 'deploy' }], [])
   assert.equal(notes.info, '', 'no completed entries → no info')
   assert.ok(notes.alert.includes('Background tasks failed: deploy (failed)'), 'failure goes to alert, named as such')
 }
@@ -98,16 +98,14 @@ assert.ok(
   const notes = renderBackgroundNotes(
     [{ status: 'completed', summary: 'build' }, { status: 'failed', summary: 'deploy' }],
     [{ task_id: 'x', description: 'long job' }],
-    true,
-    60000,
   )
   assert.ok(notes.info.includes('build (completed)'), 'mixed: completed stays info')
   assert.ok(!notes.info.includes('deploy'), 'mixed: failure never leaks into info')
   assert.ok(notes.alert.includes('deploy (failed)'), 'mixed: failure in alert')
-  assert.ok(notes.alert.includes('60s') && notes.alert.includes('long job'), 'mixed: timeout part joins the alert')
+  assert.ok(notes.alert.includes('still running') && notes.alert.includes('long job'), 'mixed: still-running part joins the alert')
   assert.ok(!notes.alert.includes('build'), 'mixed: completed never leaks into alert')
 }
-assert.deepEqual(renderBackgroundNotes([], [], false, 1000), { info: '', alert: '' }, 'nothing to report → both empty')
+assert.deepEqual(renderBackgroundNotes([], []), { info: '', alert: '' }, 'nothing to report → both empty')
 
 // --- briefTaskSummary: a status line, never a whole agent report ---------------
 assert.equal(briefTaskSummary('done'), 'done', 'short single line kept verbatim, no ellipsis')
@@ -133,18 +131,18 @@ assert.equal(briefTaskSummary(undefined), '', 'undefined → empty')
 assert.equal(briefTaskSummary(null), '', 'null → empty')
 assert.equal(briefTaskSummary('\n\n  真正的内容\n后面还有'), '真正的内容…', 'blank leading lines skipped')
 assert.ok(
-  renderBackgroundNote([{ status: 'completed', taskId: 'task-7', summary: '' }], [], false, 1000).includes('task-7 (completed)'),
+  renderBackgroundNote([{ status: 'completed', taskId: 'task-7', summary: '' }], []).includes('task-7 (completed)'),
   'empty summary falls back to the taskId',
 )
 assert.ok(
-  renderBackgroundNote([{ status: 'completed', taskId: 'task-7' }], [], false, 1000).includes('task-7 (completed)'),
+  renderBackgroundNote([{ status: 'completed', taskId: 'task-7' }], []).includes('task-7 (completed)'),
   'missing summary falls back to the taskId',
 )
 
 // --- integration: a multi-line agent report stays a one-line note --------------
 {
   const report = `已完成对仓库的审计，发现 3 处问题。\n${'详细说明。'.repeat(200)}\n结论：建议立即修复。`
-  const note = renderBackgroundNote([{ status: 'completed', taskId: 't9', summary: report }], [], false, 1000)
+  const note = renderBackgroundNote([{ status: 'completed', taskId: 't9', summary: report }], [])
   assert.ok(!note.slice(2).includes('\n'), 'note body is a single line (only the leading blank lines)')
   assert.ok(note.endsWith(']'), 'bracket properly closed')
   assert.ok(note.length < 200, `note stays short, got ${note.length}`)
@@ -274,20 +272,22 @@ assert.ok(
   assert.deepEqual(chunks.at(-1).reason, { kind: 'stop' }, 'still a successful turn')
 }
 
-// --- deadline lapses: finish the step and say so -------------------------------
+// --- the old hold deadline is gone: background work is always drained ----------
+// A profile may still carry `backgroundTaskTimeoutMs` from an older release. It
+// must be inert: a timer may never tear the CLI down and kill the task.
 {
   const chunks = await collect({ backgroundTaskTimeoutMs: 1 }, [
     bg([{ task_id: 't1', type: 'shell', description: 'long job' }]),
     assistant('ok'),
     result('ok'),
-    20, // sleep past the 1ms deadline
-    bg([{ task_id: 't1', type: 'shell', description: 'long job' }]),
-    notif('completed', 'never observed'),
+    50, // well past the old 1ms deadline
+    notif('completed', 'build finished'),
+    bg([]),
   ])
-  const body = textOf(chunks)
-  assert.ok(body.includes('hold'), 'timeout narrated')
-  assert.ok(!body.includes('never observed'), 'stopped draining at the deadline')
-  assert.deepEqual(chunks.at(-1).reason, { kind: 'stop' }, 'timeout is not a turn failure')
+  const all = textOf(chunks) + reasoningOf(chunks)
+  assert.ok(all.includes('build finished (completed)'), 'the task was still alive and its outcome was collected')
+  assert.ok(!/hold/i.test(all), 'no deadline narration')
+  assert.deepEqual(chunks.at(-1).reason, { kind: 'stop' }, 'the wait is not a turn failure')
 }
 
 // --- a failing run is unaffected by the background bookkeeping -----------------

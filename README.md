@@ -412,24 +412,30 @@ Claude Code 用 `run_in_background` 起的任务，活在本驱动为这一步�
 
 **旁白的去向按严重度分流（0.9.0）**：全部 completed 的结算清单是记账不是回答，
 走 `toolNarrationChannel`（默认进可折叠的思考块；设 `'text'` 回到旧的正文放置）；
-**failed / 超时 / 回合结束仍在运行**意味着产出可能已丢失，**始终写在正文**，
+**failed / 回合结束仍在运行**意味着产出可能已丢失，**始终写在正文**，
 不允许被折叠掉。子代理路径的清单保持单通道不变——那是上级代理要读的数据。
 
 ```yaml
 # profile 的 cordis.patch.yml 里，claude-driver 行的 config
 waitForBackgroundTasks: true      # 默认；false 可逐字回到旧的一次性行为
-backgroundTaskTimeoutMs: 300000   # 持有上限（默认 5 分钟），超时则结束本轮并点名仍在运行的任务
 ```
 
-代价与边界：**一个长后台任务会让这一轮聊天一直等到它结束**（上限由
-`backgroundTaskTimeoutMs` 兜住），调用方 abort 也能立即释放。`ambient`（CLI 自己的
+**没有持有上限，这是故意的（0.18.0）**：旧版用 `backgroundTaskTimeoutMs: 300000`
+在 5 分钟后结束本轮。定时器到点只能靠 `controller.abort()` 拆掉 CLI 进程才能让步骤
+结束，而拆进程就会杀掉模型刚起的后台任务——正是这个功能要避免的事。2026-12-12 的
+`session-ab9cce6c` 连续 8 轮各持有 300 秒后杀掉后台 agent，模型下一轮再救、再被杀。
+现在等待只在存活集合清空或调用方 abort 时结束；旧 profile 里残留的
+`backgroundTaskTimeoutMs` 被忽略，不再生效。
+
+代价与边界：**一个长后台任务会让这一轮聊天一直等到它结束**（没有超时上限）；
+调用方 abort（用户点停止、DSH 关闭）仍会立即释放，此时任务确实随进程结束，旁白会
+说明「Turn interrupted; background tasks ended with it」。`ambient`（CLI 自己的
 维护型任务）不计入等待。
 
 **subagent（委派）路径同享此修复**：`claude-code` subagent provider
 （`lib/subagent-provider.js`）复用同一份实现（`lib/background-tasks.js`），默认
 同样 `waitForBackgroundTasks: true`，且读的是同一份 `settings`——profile 补丁里
-给 claude-driver 行配的 `waitForBackgroundTasks`/`backgroundTaskTimeoutMs` 对委派
-任务同样生效，无需单独配置。这修的是「委派任务经常失败」里的一类真实成因：被委派的
+给 claude-driver 行配的 `waitForBackgroundTasks` 对委派任务同样生效，无需单独配置。这修的是「委派任务经常失败」里的一类真实成因：被委派的
 Claude Code 自己起的后台工作在旧实现下会被静默杀掉，看起来像是任务没做完。
 
 ## 回合首字延迟与预热（prewarm）
@@ -591,7 +597,6 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `userPromptFiles` | _(unset)_ | `systemPromptMode:'user'` 的指令文件（绝对路径）；默认 `~/.dsh/AGENTS.md` + 工作区及其上级目录的 `AGENTS.md`，合计上限 64 KiB |
 | `registerCatalog` | `true` | 进模型选择器 |
 | `waitForBackgroundTasks` | `true` | 持有本步直到后台任务跑完（否则它们被杀） |
-| `backgroundTaskTimeoutMs` | `300000` | 上述持有的上限（5 分钟） |
 | `harvestOrphanedSubagents` | `true` | 下一轮抢救随进程死掉的子代理产出 |
 | `disableBuiltinAskUserQuestion` | `true` | 屏蔽 Claude 内置 `AskUserQuestion`（DSH 无法渲染，见下节） |
 | `narrateBuiltinToolErrors` | `true` | 内置工具调用失败时补一行旁白，杜绝静默失败 |

@@ -624,7 +624,7 @@ window.__ModuleLoader__.load({
 			let cached;
 			const formScope = (ns) => {
 				if (cached !== undefined && cached.ns === ns) return cached.scope;
-				const configForms = ctx.get?.("configForms");
+				const configForms = ctx.configForms;
 				if (typeof configForms?.get !== "function") return null;
 				cached = { ns, scope: configForms.get(ns) };
 				return cached.scope;
@@ -646,7 +646,7 @@ window.__ModuleLoader__.load({
 			function useCatalog(ns, route, nonce) {
 				const [state, setState] = useState({ status: "loading", models: [], error: "" });
 				useEffect(() => {
-					const llm = ctx.get?.("remote")?.llm;
+					const llm = ctx.remote?.llm;
 					if (typeof llm?.discoverModels !== "function") {
 						setState({ status: "error", models: [], error: "this client exposes no model directory" });
 						return undefined;
@@ -817,7 +817,11 @@ window.__ModuleLoader__.load({
 		}
 
 		module.exports.name = "claude-driver-client";
-		module.exports.inject = ["slots"];
+		// Services the card reads. cordis guards dotted service ids, so reading
+		// `remote.llm` needs that exact entry: without it the card throws
+		// `cannot get property "remote.llm" without inject` at render time and the
+		// Models page falls back to its generic patch-editing editor.
+		module.exports.inject = ["slots", "remote", "remote.llm", "configForms"];
 		module.exports.barSegments = barSegments;
 		module.exports.STOP_PAGE_KEY = STOP_PAGE_KEY;
 		module.exports.MODELS_KEY = MODELS_KEY;

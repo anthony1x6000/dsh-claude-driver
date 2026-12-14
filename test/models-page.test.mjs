@@ -139,9 +139,14 @@ test('a disabled model still resolves, so a stored selection keeps working', asy
 // --- discovery stays complete so a disabled model can come back ------------
 
 test('discovery still reports every candidate while a list is curated', async () => {
-  const discovered = await createModelDiscovery({ models: ['sonnet'] }, async () => REAL)({})
-  assert.deepEqual(ids(discovered).slice(0, 4), ['fable', 'sonnet', 'opus', 'haiku'])
-  assert.ok(ids(discovered).includes('claude-opus-4-8'), 'a disabled model must stay offerable')
+  // The candidate catalog is "curated entries first, then whatever discovery
+  // adds", so the order is not the uncrated one — only the SET matters here.
+  const discovered = ids(await createModelDiscovery({ models: ['sonnet'] }, async () => REAL)({}))
+  assert.equal(discovered[0], 'sonnet', 'the curated entry leads')
+  for (const id of ['fable', 'opus', 'haiku', 'claude-opus-4-8', 'claude-haiku-4-5-20251001', 'claude-sonnet-5']) {
+    assert.ok(discovered.includes(id), `${id} must stay offerable while another model is curated`)
+  }
+  assert.equal(new Set(discovered).size, discovered.length, 'no duplicates')
 })
 
 function fakeCtx(llm) {

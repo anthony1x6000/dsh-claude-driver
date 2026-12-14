@@ -117,6 +117,9 @@ window.__ModuleLoader__.load({
 		// in the dock, so it can carry labels and hints without crowding the card.
 		const STOP_ROUTE = "/claude-usage-stop.json";
 		const STOP_PAGE_KEY = "dsh-claude-driver#claude-driver";
+		// Settings namespace of the host half's exported Config; the Models page
+		// dispatches its per-provider extension slot with this as the entry key.
+		const MODELS_KEY = "claude-driver";
 		const USAGE_POLL_MS = 15000;
 		const PANEL_MARGIN = 12;
 		const PANEL_GAP = 8;
@@ -576,10 +579,241 @@ window.__ModuleLoader__.load({
 			return StopSettingsPage;
 		}
 
+		// Settings -> Models card for the `claude-code` route.
+		//
+		// The shipped Models page renders no editable model list for a namespace
+		// it does not know: its layout table covers only `llm-deepseek` and
+		// `llm-pi-ai`, and anything else gets an "edit the profile patch" hint
+		// with Apply disabled. So the host half declares `claude-code` as a
+		// configurable provider, and this card — mounted in the page's
+		// per-provider extension slot, keyed by settings namespace — owns the
+		// curated model list: one checkbox per model Claude Code reports.
+		//
+		// What it writes is `models` in the `claude-driver` namespace: unset/empty
+		// means "every model", a non-empty list is an exact allowlist (see
+		// lib/model-catalog.js). Discovery is read through llm.discoverModels,
+		// which deliberately reports every candidate, so a disabled model stays
+		// on this list and can be enabled again.
+		function mountModelsCard(require, ctx) {
+			const React = require("react");
+			const h = React.createElement;
+			const { useState, useEffect } = React;
+
+			const titleStyle = { margin: 0, fontSize: 13, fontWeight: 500, color: "var(--dsw-alias-label-primary)" };
+			const noteStyle = { margin: 0, fontSize: 12, lineHeight: "18px", color: "var(--dsw-alias-label-tertiary)" };
+			const errorStyle = { ...noteStyle, color: "var(--dsw-alias-state-error-primary)" };
+			const listStyle = { listStyle: "none", margin: "4px 0 0", padding: 0, display: "flex", flexDirection: "column", gap: 6 };
+			const rowStyle = { display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--dsw-alias-label-primary)" };
+			const idStyle = { fontFamily: "var(--dsh-font-mono, monospace)", fontSize: 11, color: "var(--dsw-alias-label-tertiary)" };
+			const buttonStyle = {
+				alignSelf: "flex-start",
+				height: 30,
+				padding: "0 12px",
+				font: "inherit",
+				fontSize: 13,
+				color: "var(--dsw-alias-label-primary)",
+				background: "var(--dsw-alias-interactive-bg-hover)",
+				border: ".5px solid var(--dsw-alias-border-l4)",
+				borderRadius: "var(--dsw-radius-md)",
+				cursor: "pointer",
+			};
+
+			// One config form per namespace, created on first render: the settings
+			// client is loaded by the time this card is dispatched, but this plugin
+			// may mount before it.
+			let cached;
+			const formScope = (ns) => {
+				if (cached !== undefined && cached.ns === ns) return cached.scope;
+				const configForms = ctx.get?.("configForms");
+				if (typeof configForms?.get !== "function") return null;
+				cached = { ns, scope: configForms.get(ns) };
+				return cached.scope;
+			};
+
+			function useForm(scope) {
+				const [snapshot, setSnapshot] = useState(() => scope?.getSnapshot());
+				useEffect(() => {
+					if (!scope) {
+						setSnapshot(undefined);
+						return undefined;
+					}
+					setSnapshot(scope.getSnapshot());
+					return scope.subscribe(() => setSnapshot(scope.getSnapshot()));
+				}, [scope]);
+				return snapshot;
+			}
+
+			function useCatalog(ns, route, nonce) {
+				const [state, setState] = useState({ status: "loading", models: [], error: "" });
+				useEffect(() => {
+					const llm = ctx.get?.("remote")?.llm;
+					if (typeof llm?.discoverModels !== "function") {
+						setState({ status: "error", models: [], error: "this client exposes no model directory" });
+						return undefined;
+					}
+					let alive = true;
+					setState({ status: "loading", models: [], error: "" });
+					llm.discoverModels(ns, { provider: route }).then(
+						(response) => {
+							if (!alive) return;
+							if (response?.ok !== true) {
+								setState({ status: "error", models: [], error: String(response?.error?.message ?? "the host refused the model list") });
+								return;
+							}
+							setState({ status: "ready", models: Array.isArray(response.value) ? response.value : [], error: "" });
+						},
+						(error) => {
+							if (alive) setState({ status: "error", models: [], error: String(error?.message ?? error) });
+						},
+					);
+					return () => {
+						alive = false;
+					};
+				}, [ns, route, nonce]);
+				return state;
+			}
+
+			// The saved allowlist, or null when the list is unset/empty (= every model).
+			function readSaved(snapshot) {
+				const value = snapshot?.value?.models;
+				const ids = (Array.isArray(value) ? value : [])
+					.map((entry) => (typeof entry === "string" ? entry : entry?.id))
+					.filter((id) => typeof id === "string" && id.length > 0);
+				return ids.length > 0 ? ids : null;
+			}
+
+			function candidateRows(models, saved) {
+				const rows = models.map((model) => ({ id: model.id, name: typeof model.name === "string" && model.name ? model.name : model.id }));
+				const known = new Set(rows.map((row) => row.id));
+				for (const id of saved ?? []) if (!known.has(id)) rows.push({ id, name: id });
+				return rows;
+			}
+
+			function sameIds(left, right) {
+				const a = new Set(left);
+				const b = new Set(right);
+				if (a.size !== b.size) return false;
+				for (const id of a) if (!b.has(id)) return false;
+				return true;
+			}
+
+			function ClaudeModelsCard(props) {
+				const route = props.provider?.provider ?? "claude-code";
+				const ns = props.provider?.settingsNs ?? MODELS_KEY;
+				const scope = formScope(ns);
+				const snapshot = useForm(scope);
+				const [nonce, setNonce] = useState(0);
+				const catalog = useCatalog(ns, route, nonce);
+				const [draft, setDraft] = useState(null);
+				const [busy, setBusy] = useState(false);
+				const [message, setMessage] = useState("");
+				const [failure, setFailure] = useState("");
+
+				const saved = readSaved(snapshot);
+				const rows = candidateRows(catalog.models, saved);
+				const enabled = new Set(draft ?? saved ?? catalog.models.map((model) => model.id));
+				const writable = snapshot?.status === "ready" && snapshot?.writable === true;
+				const dirty = draft !== null && !sameIds(draft, saved ?? catalog.models.map((model) => model.id));
+
+				const toggle = (id) => {
+					setMessage("");
+					setFailure("");
+					setDraft(() => {
+						const next = new Set(enabled);
+						if (next.has(id)) next.delete(id);
+						else next.add(id);
+						return next;
+					});
+				};
+
+				const persist = async (ops, done) => {
+					if (!scope || !writable || busy) return;
+					setBusy(true);
+					setFailure("");
+					setMessage("");
+					try {
+						await scope.mutate(ops, snapshot.revision);
+						setDraft(null);
+						setMessage(done);
+					} catch (error) {
+						setFailure(String(error?.message ?? error));
+					} finally {
+						setBusy(false);
+					}
+				};
+
+				const save = () => {
+					const ordered = rows.map((row) => row.id).filter((id) => enabled.has(id));
+					if (ordered.length === 0) {
+						setFailure("Keep at least one model checked, or use “Every model” to drop the list.");
+						return;
+					}
+					return persist([{ op: "set", path: ["models"], value: ordered }], "Saved. The picker offers exactly these models.");
+				};
+
+				const resetAll = () => persist([{ op: "unset", path: ["models"] }], "Every model Claude Code reports is offered again.");
+
+				return h(
+					"div",
+					{ style: { display: "flex", flexDirection: "column", gap: 8, padding: "2px 0" } },
+					h("span", { style: titleStyle }, "Claude Code models"),
+					h(
+						"p",
+						{ style: noteStyle },
+						"Choose the models Claude Code offers in the model picker. An unchecked model is hidden from the picker but still resolves for a session that already selected it, and it stays on this list so you can enable it again.",
+					),
+					catalog.status === "loading" ? h("p", { style: noteStyle }, "Reading the models Claude Code reports…") : null,
+					catalog.status === "error"
+						? h(
+								"div",
+								{ style: { display: "flex", flexDirection: "column", gap: 6 } },
+								h("p", { style: errorStyle, role: "alert" }, `Could not read the model list: ${catalog.error}`),
+								h("button", { type: "button", style: buttonStyle, onClick: () => setNonce((value) => value + 1) }, "Retry"),
+							)
+						: null,
+					snapshot !== undefined && snapshot.status !== "ready" ? h("p", { style: noteStyle }, `Waiting for the claude-driver settings form… (${snapshot.status})`) : null,
+					snapshot === undefined ? h("p", { style: noteStyle }, "This client exposes no settings form for claude-driver.") : null,
+					catalog.status === "ready" && snapshot?.status === "ready"
+						? h(
+								"ul",
+								{ style: listStyle, role: "group", "aria-label": "Claude Code models" },
+								rows.map((row) =>
+									h(
+										"li",
+										{ key: row.id, style: rowStyle },
+										h(
+											"label",
+											{ style: { display: "flex", alignItems: "center", gap: 8, cursor: writable ? "pointer" : "default" } },
+											h("input", { type: "checkbox", checked: enabled.has(row.id), disabled: !writable || busy, onChange: () => toggle(row.id) }),
+											h("span", null, row.name),
+											row.name === row.id ? null : h("span", { style: idStyle }, row.id),
+										),
+									),
+								),
+							)
+						: null,
+					snapshot?.status === "ready"
+						? h(
+								"div",
+								{ style: { display: "flex", alignItems: "center", gap: 8 } },
+								h("button", { type: "button", style: buttonStyle, disabled: !writable || busy || !dirty, onClick: save }, busy ? "Saving…" : "Save"),
+								h("button", { type: "button", style: buttonStyle, disabled: !writable || busy || saved === null, onClick: resetAll }, "Every model"),
+								dirty ? h("span", { style: noteStyle }, "Unsaved changes") : null,
+							)
+						: null,
+					failure ? h("p", { style: errorStyle, role: "alert" }, failure) : null,
+					message ? h("p", { style: noteStyle, role: "status" }, message) : null,
+				);
+			}
+
+			return ClaudeModelsCard;
+		}
+
 		module.exports.name = "claude-driver-client";
 		module.exports.inject = ["slots"];
 		module.exports.barSegments = barSegments;
 		module.exports.STOP_PAGE_KEY = STOP_PAGE_KEY;
+		module.exports.MODELS_KEY = MODELS_KEY;
 		module.exports.stopDraftFrom = stopDraftFrom;
 		module.exports.stopPatchFrom = stopPatchFrom;
 		module.exports.apply = (ctx) => {
@@ -593,6 +827,12 @@ window.__ModuleLoader__.load({
 			const StopSettingsPage = mountStopPage(require);
 			ctx.slots.inject("plugins.row.config", () =>
 				ctx.slots.register({ name: "plugins.row.config", key: STOP_PAGE_KEY }, StopSettingsPage),
+			);
+			// Settings -> Models: curate which Claude Code models the picker offers.
+			// Keyed by settings namespace, which is what the page dispatches.
+			const ClaudeModelsCard = mountModelsCard(require, ctx);
+			ctx.slots.inject("settings.models.provider-card", () =>
+				ctx.slots.register({ name: "settings.models.provider-card", key: MODELS_KEY }, ClaudeModelsCard),
 			);
 		};
 		return module.exports;

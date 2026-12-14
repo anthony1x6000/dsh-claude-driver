@@ -76,6 +76,16 @@ const dockEntry = slotCalls[0].build();
 assert.equal(dockEntry.registration.name, "conversation.composer.dock");
 assert.equal(typeof dockEntry.Component, "function", "dock entry must render a component");
 
+// The Settings -> Models card: the page dispatches its per-provider extension
+// slot with the settings namespace as the entry key, so the registration key
+// must BE that namespace or the card never renders.
+const modelsCall = slotCalls.find((call) => call.name === "settings.models.provider-card");
+assert.ok(modelsCall, "the Models page must get a provider card");
+const modelsEntry = modelsCall.build();
+assert.equal(modelsEntry.registration.key, exportsObj.MODELS_KEY, "card must be keyed by its settings namespace");
+assert.equal(modelsEntry.registration.key, "claude-driver", "the key must match the host half's Config namespace");
+assert.equal(typeof modelsEntry.Component, "function", "the card must render a component");
+
 assert.equal(styleTags.length, 1, "exactly one style tag injected at factory scope");
 const css = styleTags[0].textContent;
 assert.match(css, /_thinkBody/, "cap must target the stable _thinkBody suffix, not a build hash");

@@ -143,7 +143,7 @@ test('the driver row registers a keyed Configure page after the dock meter', () 
     },
   }
   exported.apply(ctx)
-  assert.deepEqual(calls.map((call) => call.name), ['conversation.composer.dock', 'plugins.row.config'])
+  assert.deepEqual(calls.map((call) => call.name), ['conversation.composer.dock', 'plugins.row.config', 'settings.models.provider-card'])
   const page = calls[1].build()
   assert.equal(page.registration.key, exported.STOP_PAGE_KEY, 'the page must attach to the claude-driver row')
   assert.equal(typeof page.Component, 'function')

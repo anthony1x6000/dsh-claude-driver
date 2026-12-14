@@ -726,13 +726,20 @@ window.__ModuleLoader__.load({
 					});
 				};
 
+				// scope.mutate() answers a boolean: false means the host refused the
+				// write (conflict, or the field is no longer volatile), and the form
+				// has already reloaded itself, so the draft must not be claimed saved.
 				const persist = async (ops, done) => {
 					if (!scope || !writable || busy) return;
 					setBusy(true);
 					setFailure("");
 					setMessage("");
 					try {
-						await scope.mutate(ops, snapshot.revision);
+						const written = await scope.mutate(ops, snapshot.revision);
+						if (!written) {
+							setFailure("The host refused the save and reloaded the form. Check the list and try again.");
+							return;
+						}
 						setDraft(null);
 						setMessage(done);
 					} catch (error) {

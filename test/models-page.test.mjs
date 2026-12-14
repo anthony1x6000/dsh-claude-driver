@@ -18,8 +18,8 @@ import {
   createClaudeCodeAdapter,
   createModelDiscovery,
   resolveModelList,
-  unwrapVolatile,
 } from '../lib/model-catalog.js'
+import { unwrapVolatile } from '../lib/volatile.js'
 
 const eff5 = ['low', 'medium', 'high', 'xhigh', 'max']
 const REAL = [

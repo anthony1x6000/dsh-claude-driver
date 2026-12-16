@@ -41,6 +41,8 @@ You (DSH UI)  ->  DSH session  ->  llm/stream route "claude-code"
 
 `approveBuiltinTools` only works when `permissionMode` actually consults the permission bridge; `bypassPermissions` and `dontAsk` skip it, and the plugin logs a warning if you combine them.
 
+Claude starts in the DSH session's workspace (`session.header.cwd`), not the directory the DSH host happened to be launched from, so Claude's built-in Bash/Read/Edit and its own project sessions are rooted in the session's directory. A `claude-code` subagent starts in the `request.cwd` DSH passes it, falling back to the parent session's `header.cwd` and then legacy `meta.cwd`; a missing or non-enterable directory fails loudly instead of binding the child to the host launch directory. An explicit `cwd` setting overrides either.
+
 ### Limits to know about
 
 - Two agent loops are involved (DSH's and Claude Code's). Compaction is Claude's own `/compact` on the live session and the Claude session id is preserved; `/claude-fresh` is the only way to reset the chain.
@@ -63,7 +65,7 @@ Built-ins execute inside Claude Code: `approveBuiltinTools` can route them throu
 
 ### Trim the system prompt
 
-`systemPromptMode: 'user'` appends only operator instruction files — `~/.dsh/AGENTS.md` plus `AGENTS.md` from the workspace and its parents (64 KiB cap; `userPromptFiles` overrides the list). `'none'` appends nothing, leaving Claude Code's preset alone. Both drop DSH's assembled prompt and every system-role message; prewarm fingerprints include the mode and file contents, so a process started under one mode is never adopted by another.
+`systemPromptMode: 'user'` appends only operator instruction files — `~/.dsh/AGENTS.md` plus `AGENTS.md` from the workspace and its parents (64 KiB cap; `userPromptFiles` overrides the list). `'none'` appends nothing, leaving Claude Code's preset alone; both drop DSH's assembled prompt and every system-role message. `AGENTS.md` and skills still arrive as user messages, so `'none'` removes DSH's operational system prompt (measured ~7.2 KB on this host) without losing them, while `'user'` appends the same instruction files to the system prompt again — on a host whose AGENTS files total ~25 KB, that duplicates content already delivered as messages. The default is `'full'`; prewarm fingerprints include the mode and file contents, so a process started under one mode is never adopted by another.
 
 Measured (Claude Haiku 5.5, effort low, prompt caching disabled, 23-tool headless profile): full **48,631** → `'user'` + plugin-only bridge **45,637** → `'none'` + no bridge **39,945** prompt tokens. A production web profile carries more core schemas and a larger DSH prompt, so the real saving is larger; Claude Code's own preset (~35k tokens) dominates what remains.
 
@@ -81,13 +83,59 @@ Claude caches the prompt prefix for 5 minutes by default; a gap longer than that
 
 `effort` defaults to `medium`; `low` plus `haiku` for light turns cuts thinking tokens far more than prompt trimming, and `maxTurns` bounds the internal loop. `prewarm: true` and `resumeChain` do not save tokens — they remove the ~4s cold CLI boot from follow-up turns.
 
+### Minimal token usage
+
+The expensive part is usually not one prompt's size but how often its prefix changes: an unchanged prefix is a cache read, a changed one is a cache write at 1.25×. The $36.55 session that motivated the Artifact fix shows the scale: the 65 requests whose tool block changed carried 5.27M cache-write tokens — 89.7% of all cache writes, about $21 at list price — and 62 of those 65 changes were Artifact representation toggles.
+
+A profile that keeps DSH's defaults and trims the rest:
+
+```yaml
+# claude-driver config in your profile patch
+autoDiscoverModels: false
+models: [fable, sonnet, opus, haiku]   # or your curated model ids
+disallowedTools:
+  - Artifact
+  - Bash
+  - Read
+  - Edit
+  - Write
+  - Glob
+  - Grep
+  - NotebookEdit
+  - WebSearch
+  - WebFetch
+  - TodoWrite
+  - CronCreate
+  - CronDelete
+  - CronList
+  - EnterPlanMode
+  - ExitPlanMode
+  - Skill
+  - ReportFindings
+  - ScheduleWakeup
+  - DesignSync
+  - EnterWorktree
+  - ExitWorktree
+  - Monitor
+  - PushNotification
+  - RemoteTrigger
+strictMcpConfig: true
+```
+
+- **Keep the tool block stable (`disallowedTools`).** Each DSH turn starts a fresh CLI process, so whether the `claude-artifacts` connector has registered can differ between turns; the block alternates between Claude's built-in `Artifact` tool (which itself switches between long and short descriptions) and the `mcp__claude-artifacts__*` tools. On Claude CLI 2.1.348, denying `Artifact` withholds the built-in tool and stops the `claude-artifacts` connection from appearing, so that toggle disappears. The full 25-name list above is the D3 surface: remaining native tools are Task/Agent, ListAgents, SendMessage, TaskStop and ToolSearch, plus bridged DSH tools. `ToolSearch` is deliberately kept — removing it inflates prompt tokens by materializing deferred tools. The deny list also covers Claude's own subagents: a probe confirmed `disallowedTools` propagates into `Agent`/`Task` subagents, where denied built-ins stay absent and explicit MCP tools still reach them.
+- **Skip discovery for a curated list.** With a fixed `models` allowlist, `autoDiscoverModels: false` skips the periodic discovery CLI process; discovery itself is control-only (no user turn, no session file).
+- **Use `strictMcpConfig: true` for determinism, not a token cut.** It removes `claude.ai`/dynamic MCP connectors while keeping the explicitly passed `dsh-tools` bridge, and is forwarded to the SDK on both the main route and the `claude-code` subagent. It does not replace the Artifact deny. Its measured token effect is negligible: 6,358 → 6,348 and 19,273 → 19,272 prompt tokens in the probes.
+- **Keep the prompt and bridge defaults.** `systemPromptMode: 'full'` keeps DSH's operational prompt and `bridgeTools: true` keeps DSH's sandbox and approval on bridged tool calls; `bridgeTools: 'plugins'`, `'none'` and `'user'` are further levers whose tradeoffs are described above, not part of the minimal example.
+
+Headless probe results (Haiku, `maxTurns: 1`, prompt caching disabled, no DSH bridge): Artifact-only 23 tools / 19,273 prompt tokens → D2 (the 23-name set without `Glob`/`Grep`) 7 tools / 6,358 → D3 (the full 25-name list, adding `Glob`/`Grep`) 5 tools / 4,798. Production adds the bridged DSH schemas, so absolute totals differ; the realized production saving after applying this profile has not been re-measured yet.
+
 ## Troubleshooting: "thinking forever"
 
 A turn always ends now. If Claude Code cannot reach the Anthropic API (a configured `proxy` that is not running, no network, a firewall) the turn fails within seconds with `cannot reach the Anthropic API ... check that the proxy is running`. Earlier versions shipped a default `proxy` of `http://127.0.0.1:7897`; with nothing listening there the CLI retried silently for minutes and the UI spun forever. There is no default proxy any more: set `proxy` only if you need one.
 
 ## Models
 
-The picker is built from Claude Code's own model list, so it shows the real names and versions (for example **Sonnet 5.5**, **Opus 5.5**, **Haiku 5.5**, **Fable 5.1**) plus pinned older versions such as Opus 4.8. It refreshes every 10 minutes while DSH runs, so a new release appears without reinstalling or restarting; if discovery fails it falls back to the `fable`/`sonnet`/`opus`/`haiku` aliases and retries. The bare aliases `fable`, `sonnet`, `opus` and `haiku` always resolve to the newest model of that family (today Fable 5.1, Sonnet 5.5, Opus 5.5, Haiku 5.5). The resolution happens inside the Claude CLI, so when a new generation ships the alias moves to it with no plugin change; there is no separate `*-latest` entry. Choose a versioned entry such as `claude-opus-4-8` only when you want to pin a specific model. Labels come from your account and CLI version, so they can differ slightly between machines.
+The picker is built from Claude Code's own model list, so it shows the real names and versions (for example **Sonnet 5.5**, **Opus 5.5**, **Haiku 5.5**, **Fable 5.1**) plus pinned older versions such as Opus 4.8. It refreshes every 10 minutes while DSH runs, so a new release appears without reinstalling or restarting; if discovery fails it falls back to the `fable`/`sonnet`/`opus`/`haiku` aliases and retries. The bare aliases `fable`, `sonnet`, `opus` and `haiku` always resolve to the newest model of that family (today Fable 5.1, Sonnet 5.5, Opus 5.5, Haiku 5.5). The resolution happens inside the Claude CLI, so when a new generation ships the alias moves to it with no plugin change; there is no separate `*-latest` entry. Choose a versioned entry such as `claude-opus-4-8` only when you want to pin a specific model. Labels come from your account and CLI version, so they can differ slightly between machines. Discovery is control-only: it asks `supportedModels()` over an input stream that yields no user message, then closes the input and aborts the CLI process, so a refresh runs no model turn and writes no Claude session file. A profile with a curated `models` list can set `autoDiscoverModels: false` to skip the periodic discovery process as well.
 
 **Choosing which models the picker offers.** Settings → Models now has a **Claude Code** card, the same place opencode-go is configured: one checkbox per model Claude Code reports, plus **Save** and **Every model**. Unchecking a model removes it from the model picker; it stays on the card so you can enable it again, and a session that already selected it keeps working (it still resolves, with its real label and context window, so compaction is unaffected). Checking every model again, or pressing **Every model**, drops the curated list entirely, which is also how a future release's new models appear without touching anything. What the card writes is `models` in the `claude-driver` settings namespace — the same field you can set in your profile patch: unset or empty means every model, a non-empty list is an exact allowlist in list order.
 
@@ -505,9 +553,55 @@ export ENABLE_PROMPT_CACHING_1H=1
 | `FORCE_PROMPT_CACHING_5M=1` | 强制回到默认 5 分钟 TTL |
 | `DISABLE_PROMPT_CACHING=1` | 完全禁用 prompt caching（优先于上面的开关） |
 
+## 省 token（最小用量配置）
+
+真正烧钱的往往不是单次 prompt 的大小，而是前缀多久变一次：前缀不变是 cache read，变了就整段重写成 cache write（1.25×）。促使修掉 Artifact 问题的 $36.55 会话很能说明量级：发生工具块形态变化的 65 个请求带来 5.27M cache-write token，占全部 cache write 的 89.7%（按标价约 $21），其中 62 次是 Artifact 的形态切换。
+
+保留 DSH 默认项、只裁剪其余部分的配置：
+
+```yaml
+# profile patch 里 claude-driver 的 config
+autoDiscoverModels: false
+models: [fable, sonnet, opus, haiku]   # 或你自己的模型白名单
+disallowedTools:
+  - Artifact
+  - Bash
+  - Read
+  - Edit
+  - Write
+  - Glob
+  - Grep
+  - NotebookEdit
+  - WebSearch
+  - WebFetch
+  - TodoWrite
+  - CronCreate
+  - CronDelete
+  - CronList
+  - EnterPlanMode
+  - ExitPlanMode
+  - Skill
+  - ReportFindings
+  - ScheduleWakeup
+  - DesignSync
+  - EnterWorktree
+  - ExitWorktree
+  - Monitor
+  - PushNotification
+  - RemoteTrigger
+strictMcpConfig: true
+```
+
+- **让工具块保持稳定（`disallowedTools`）。** 每个 DSH 回合都会新起一个 CLI 进程，`claude-artifacts` 连接器是否已经注册在回合之间可能不同；工具块于是在 Claude 内置的 `Artifact`（自身还有长/短两种描述）和 `mcp__claude-artifacts__*` 之间切换。在 Claude CLI 2.1.348 上，禁止 `Artifact` 会摘掉内置工具，`claude-artifacts` 连接也不再出现，这个切换随之消失。上面完整的 25 个名字就是 D3 工具面：剩下的原生工具是 Task/Agent、ListAgents、SendMessage、TaskStop、ToolSearch，再加上桥接的 DSH 工具。`ToolSearch` 是故意保留的——去掉它会让 deferred 工具实体化，反而抬高 prompt token。`disallowedTools` 也会传入 Claude 自己的 `Agent`/`Task` 子代理：探针确认被禁的内置工具在子代理里同样不存在，而显式 MCP 工具仍能到达子代理。
+- **固定模型清单就别开发现。** 已经有固定的 `models` 白名单时，`autoDiscoverModels: false` 省掉周期性的发现 CLI 进程；发现本身是纯控制请求（无用户回合、无会话文件）。
+- **`strictMcpConfig: true` 是为了确定性，不是省 token。** 它去掉 `claude.ai`/动态 MCP 连接器，同时保留显式传入的 `dsh-tools` 桥，并且同时传给主回合与 `claude-code` 子代理的 SDK；它不能替代对 Artifact 的禁止。实测 token 影响可忽略：探针里为 6,358 → 6,348 和 19,273 → 19,272。
+- **提示与桥接保持默认。** `systemPromptMode: 'full'` 保留 DSH 的操作型系统提示，`bridgeTools: true` 保留桥接调用上的 DSH 沙箱与审批；`bridgeTools: 'plugins'`、`'none'`/`'user'` 只是上文介绍过的进一步旋钮，不属于最小配置。
+
+无头探针结果（Haiku、`maxTurns: 1`、关闭 prompt caching、不接 DSH 桥）：Artifact-only 23 个工具 / 19,273 prompt token → D2（不含 `Glob`/`Grep` 的 23 名字集合）7 个工具 / 6,358 → D3（完整 25 个名字，加上 `Glob`/`Grep`）5 个工具 / 4,798。生产环境还会带上桥接的 DSH schema，所以绝对总数不同；应用这套配置后生产环境的实际节省**尚未重新测量**。
+
 ## 模型适配（新模型如何处理）
 
-模型目录默认由 Claude 的 `query.supportedModels()` **自动发现**（`autoDiscoverModels: true`）。
+模型目录默认由 Claude 的 `query.supportedModels()` **自动发现**（`autoDiscoverModels: true`）。发现是纯控制请求：输入流不产生任何用户消息，拿到 `supportedModels()` 后立刻关闭输入并中止进程，因此刷新不会跑模型回合，也不会写 Claude 会话文件。
 Claude 的模型别名（`fable`/`sonnet`/`opus`/`haiku`）指向各自家族**最新版**，因此：
 
 - **版本升级（如 Fable 5.1）**：`fable` 别名自动跟随，**无需任何改动**。
@@ -517,8 +611,8 @@ Claude 的模型别名（`fable`/`sonnet`/`opus`/`haiku`）指向各自家族**�
   # 然后重启 DSH
   ```
 
-可选配置：在插件的 profile 补丁里给 claude-driver 行加 `autoDiscoverModels: false`（改用
-手动 `models` 清单），或用 `models` 显式给出你想要的目录/标签。`contextWindow` 解析自
+可选配置：在插件的 profile 补丁里给 claude-driver 行加 `autoDiscoverModels: false`（只用下面的
+`models` 清单或内置别名，并省掉周期性的发现进程），或用 `models` 显式给出精确白名单/标签。`contextWindow` 解析自
 `resolvedModel` 的 `[…]` 后缀（如 `claude-opus-5[1m]`），否则回退到内置已知模型表。
 
 ## 依赖要求
@@ -578,13 +672,14 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `subagentModelRoutes` | _(unset)_ | 本驱动写入会话的 subagent 模型选择白名单（DSH 的 `subagent` 显式指定 `provider`/`model`、`list_subagent_models` 都依赖它）。未设置：`delegateModels` 的各项加上 `delegate` 默认的 DeepSeek 优先路由、`opencode-go` 路由实际提供的全部模型，以及 Claude 别名（`sonnet`、`opus`、`haiku`、`fable`）。数组则按字面指定白名单（每项 `provider/model` 或裸模型 id）。`false` 完全不碰会话策略 |
 | `mirrorSubagents` | `true` | 把 Claude 自己拉起的子代理（`Agent`/`Task` 工具）镜像成真正的 DSH 子会话：父会话记一条目录，子会话里是委派提示词和完整转录。`false` 只保留启动卡片和 `claude-task` 后台任务 |
 | `models` | _(unset)_ | 模型白名单（Settings → Models 的 Claude Code 卡片写的就是它）。未设置或为空 = 全部模型；非空数组则是精确白名单，按数组顺序只提供这些模型。默认由 Claude Code 自己的 `supportedModels()` 提供名称（如 `Sonnet 5.5`）、版本与上下文窗口，新模型发布后自动出现 |
+| `autoDiscoverModels` | `true` | 用 Claude Code 自己的 `supportedModels()` 发现模型（纯控制请求：无用户回合、无 Claude 会话文件）。`false` 只用 `models`/内置别名，也不再启动周期性的发现进程 |
 | `modelRefreshMs` | `600000` | 成功发现后的缓存时长；到期自动刷新，新模型无需重启即出现 |
 | `modelRetryMs` | `30000` | 发现失败后的重试间隔（不会永久缓存失败结果） |
 | `discoveryTimeoutMs` | `15000` | 单次发现超时，超时回落到别名列表，不会卡住选择器 |
 | `effort` | `medium` | 思考强度 |
 | `maxTurns` | _(unset)_ | 单步内部工具循环上限；未设置时不封顶（长目标回合可超过 100 次工具调用），设为数字则封顶 |
+| `cwd` | _(unset)_ | Claude 启动的工作目录。未设置时主回合用 DSH 会话的 `session.header.cwd`（旧 `meta.cwd`、`options.cwd` 依次兜底，最后才退回宿主启动目录）；`claude-code` 子代理用 DSH 传入的 `request.cwd`，再退回父会话 `header.cwd` → 旧 `meta.cwd`；子代理拿不到可用目录时直接报错，而不是退回宿主启动目录。显式填绝对路径则两者都以它为准 |
 | `nice` | `19` | 每个 Claude CLI 进程（回合、预热、模型发现、原生压缩、子代理、登录、探针）的调度优先级；`19` 为最低优先级，让模型工作主动让出 CPU，`false` 使用宿主默认。受限宿主（无权限降低优先级）会保持默认，属尽力而为 |
-| `permissionMode` | `acceptEdits` | Claude Code 权限模式 |
 | `permissionMode` | _(unset)_ | 未设置时**跟随 DSH 会话权限**：`danger-full-access`→`bypassPermissions`，`workspace-write`→`acceptEdits`，`read-only`→`plan`。显式设置则始终优先 |
 | `followDshPermissions` | `true` | 设为 `false` 则固定使用旧默认 `acceptEdits`，不再读取 DSH 权限 |
 | `mirrorBackgroundJobs` | `true` | 把 Claude Code 自己的后台任务镜像为 DSH job（`job_list` / `job_output` / `job_kill` 可见） |
@@ -604,14 +699,15 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `bridgeTools` | `true` | DSH 工具桥接：`true` 全桥，`'plugins'` 只桥接 `DSH_CORE_TOOLS` 之外的插件工具（Claude 内置工具就是核心工具集，DSH 同名工具不再重复下发），`false` 全关 |
 | `coreTools` | _(unset)_ | `bridgeTools:'plugins'` 时用于覆盖内置的 DSH 核心工具名集合 |
 | `bridgeToolNames` | `['ask_user_question']` | 即使属于 DSH 核心工具也强制桥接的名字；内置 `AskUserQuestion` 在 DSH 里无法渲染，所以默认保留 DSH 提问卡片 |
-| `systemPromptMode` | `'full'` | 系统提示：`'full'` 追加 DSH 组装的完整提示与 system 消息；`'user'` 只追加操作者指令文件；`'none'` 不追加（只用 Claude Code 自带预设） |
+| `systemPromptMode` | `'full'` | 系统提示：`'full'` 追加 DSH 组装的完整提示与 system 消息；`'user'` 只追加操作者指令文件（`AGENTS.md` 仍以 user 消息送达，会重复）；`'none'` 不追加，只用 Claude Code 自带预设（`AGENTS.md` 与 skills 仍以 user 消息送达） |
 | `userPromptFiles` | _(unset)_ | `systemPromptMode:'user'` 的指令文件（绝对路径）；默认 `~/.dsh/AGENTS.md` + 工作区及其上级目录的 `AGENTS.md`，合计上限 64 KiB |
 | `registerCatalog` | `true` | 进模型选择器 |
 | `waitForBackgroundTasks` | `true` | 持有本步直到后台任务跑完（否则它们被杀） |
 | `harvestOrphanedSubagents` | `true` | 下一轮抢救随进程死掉的子代理产出 |
 | `disableBuiltinAskUserQuestion` | `true` | 屏蔽 Claude 内置 `AskUserQuestion`（DSH 无法渲染，见下节） |
 | `narrateBuiltinToolErrors` | `true` | 内置工具调用失败时补一行旁白，杜绝静默失败 |
-| `disallowedTools` | `undefined` | 额外不提供给 Claude Code 的工具名 |
+| `disallowedTools` | `undefined` | 额外不提供给 Claude Code 的工具名；主回合与 `claude-code` 子代理都会收到，并会传入 Claude 自己的 `Agent`/`Task` 子代理。`Artifact` 还能阻止 `claude-artifacts` 连接器出现，止住工具块形态切换造成的缓存重写；最小配置的 25 个名字见「省 token」 |
+| `strictMcpConfig` | `false` | 设为 `true` 时把 SDK 的 `strictMcpConfig` 传下去：只保留显式传入的 `dsh-tools` 桥，不加载 `claude.ai`/动态 MCP 连接器；主回合与 `claude-code` 子代理都生效。用于确定性，不是省 token（实测约 10 token 差异），也不能替代 `disallowedTools` 对 `Artifact` 的禁止 |
 | `approveBuiltinTools` | `false` | 内置工具走 DSH 审批（开启后每个 Bash 弹一次"允许一次"） |
 | `builtinAllowlist` | `['Read','Grep','Glob']` | 开启审批后仍直接放行的只读内置工具 |
 

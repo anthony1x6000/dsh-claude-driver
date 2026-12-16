@@ -1,5 +1,6 @@
-// Offline unit test (no network): the built-in AskUserQuestion suppression and
-// the built-in-tool-failure narration.
+// Offline unit test (no network): the fallback AskUserQuestion suppression and
+// the built-in-tool-failure narration. The default code mapping is covered by
+// test/native-mapping.test.mjs.
 //
 // Background: the CLI offers the built-in AskUserQuestion only when the host
 // installs a `canUseTool` callback (measured: bare 29 tools -> +canUseTool 32
@@ -70,16 +71,24 @@ async function run(ctx, tools, settings) {
   )
 }
 
-// --- 2. DSH ask tool NOT bridged => built-in left alone ----------------------
-// Withholding it here would leave the model with no way to ask at all.
+// --- 2. native mapping available and DSH ask tool NOT bridged -----------------
+// The built-in stays; the driver answers it through DSH's question service.
 {
   const captured = []
-  await run(ctxWithTools, [OTHER_SCHEMA], { queryImpl: fakeQuery(captured) })
+  const ctxWithQuestions = {
+    ...ctxWithTools,
+    get(name) {
+      if (name === 'userQuestions') return { ask: async () => ({ answers: [] }) }
+      return ctxWithTools.get(name)
+    },
+  }
+  await run(ctxWithQuestions, [OTHER_SCHEMA], { queryImpl: fakeQuery(captured) })
   assert.strictEqual(
     captured[0].disallowedTools,
     undefined,
-    'without a bridged ask_user_question the built-in must stay available',
+    'with a userQuestions service the built-in must stay available for code mapping',
   )
+  assert.ok(captured[0].canUseTool, 'the mapping installs canUseTool so the CLI offers AskUserQuestion')
 }
 
 // --- 3. no bridge at all (no canUseTool) => nothing withheld -----------------

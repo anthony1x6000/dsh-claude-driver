@@ -57,9 +57,9 @@ A claude-code turn pays for three layers: Claude Code's own preset, the DSH syst
 
 ### Bridge plugin tools only
 
-`bridgeTools: 'plugins'` bridges every tool outside `DSH_CORE_TOOLS`; `coreTools` replaces that list and `bridgeToolNames` forces individual names through. By default no DSH core tool is forced through, and Claude Code's built-ins remain the only core toolset. `builtinToolCards` mirrors each built-in call and result 1:1 onto the matching DSH card (`bash`, `read`, `edit`, …), so the GUI and approval flow are unchanged. The two native control surfaces that need a host UI are mapped in code, the way T3 Code does it: `AskUserQuestion` is answered through DSH's question service and its labels are returned as `updatedInput.answers`; SDK `active_goal` messages are mirrored into DSH's goal row. See `mapNativeAskUserQuestion` and `mapNativeGoals`.
+`bridgeTools: 'plugins'` bridges every tool outside `DSH_CORE_TOOLS`; `coreTools` replaces that list and `bridgeToolNames` forces individual names through. By default no DSH core tool is forced through, and Claude Code's built-ins remain the only core toolset. `builtinToolCards` mirrors each built-in call and result 1:1 onto the matching DSH card (`bash`, `read`, `edit`, …), so the GUI and approval flow are unchanged. The two native control surfaces that need a host UI are mapped in code, the way T3 Code does it: `AskUserQuestion` is answered through DSH's question service and its labels are returned as `updatedInput.answers`; goals are shared both ways. A DSH `/goal` runs Claude's own `/goal` (a goal round that is the whole prompt or resumed tail is replaced by exactly one `/goal <condition>` line), SDK `active_goal` frames keep the DSH goal row in sync, and DSH `/goal edit`, `/goal clear`, `/goal pause`, and `/goal resume` become native controls. The normal native path bridges no goal tool schemas. A goal round that cannot be replaced (for example a fresh Claude chain whose prompt also carries earlier DSH history) bridges the DSH goal tools for that one turn so the local round still works. When the DSH goal tools are bridged (`bridgeToolNames`, or a non-`plugins` bridge), both directions are off and DSH owns the goal row. See `mapNativeAskUserQuestion` and `mapNativeGoals`.
 
-Measured on a 65-tool web session: the bridged schemas are 63 KB ≈ 15.7k tokens per turn, of which ≈ 6.6k are the DSH twins of built-ins (`bash`, `read`, `edit`, `glob`, `grep`, `web_*`, `job_*`, `schedule_*`, …). Plugin tools (cu ≈ 4.4k, blender ≈ 2.7k, notion ≈ 0.9k) still cross the bridge. Core tools that stay unbridged — `skill`, `present`, `schedule_*`, `subagent`, `job_*`, the goal tools — must be named in `bridgeToolNames` if Claude should see them.
+Measured on a 65-tool web session: the bridged schemas are 63 KB ≈ 15.7k tokens per turn, of which ≈ 6.6k are the DSH twins of built-ins (`bash`, `read`, `edit`, `glob`, `grep`, `web_*`, `job_*`, `schedule_*`, …). Plugin tools (cu ≈ 4.4k, blender ≈ 2.7k, notion ≈ 0.9k) still cross the bridge. Core tools that stay unbridged — `skill`, `present`, `schedule_*`, `subagent`, `job_*`, the goal tools — stay out of Claude's schema; name them in `bridgeToolNames` only when you deliberately want the DSH tools instead of the native mapping. Bridging a goal tool also turns native goal mapping off.
 
 Built-ins execute inside Claude Code: `approveBuiltinTools` can route them through DSH approval, but DSH's filesystem sandbox applies only to bridged calls.
 
@@ -356,12 +356,26 @@ Claude Code 的原生工具默认全部保留。需要宿主界面的两类原�
   `updatedInput.answers`，Claude 继续执行自己的原生工具。这条路径不需要桥接 DSH
   的 `ask_user_question`。`mapNativeAskUserQuestion:false` 才回到旧方案：桥接 DSH
   `ask_user_question`，并屏蔽原生提问。
-- **Goals**：Claude 自己的 `SetGoal` / `/goal` 由 Claude 驱动并检验；SDK 的
-  `active_goal` 帧（条件、iterations、`last_reason`、清空）镜像到 DSH 的 goal 行。
-  镜像 goal 创建后立即 disarm，DSH 的 goal-round driver 不会再发 `<goal_round>`；
-  它只显示目标与完成状态。DSH 的暂停/恢复按钮不会转发给 Claude。本轮若桥接了
-  DSH 的 `create_goal`/`update_goal`，native 镜像自动关闭，DSH goal 工具保持唯一
-  所有者。
+- **Goals（双向）**：DSH 的 `/goal` 与 Claude 自己的 `/goal` 是同一个 goal，不再
+  有两个并行的 goal 循环。
+  - DSH `/goal <objective>` 的 goal round 如果就是本轮唯一的提示（新会话，或已有
+    Claude resume 链），驱动把 DSH 的 `<goal_round>` 整个替换成一条
+    `/goal <objective>`；Claude 自己的 goal/Stop hook 负责推进与判定。SDK 的
+    `active_goal` 帧（条件、iterations、`last_reason`、清空）镜像到 DSH 的 goal 行，
+    并保持 disarm，DSH 的 goal-round driver 不会再发第二轮。
+  - DSH `/goal edit <objective>`：有正在运行的 Claude 查询就直接 push
+    `/goal <objective>`，否则重新 arm DSH goal，由下一轮 goal round 转发。
+    `/goal clear` 优先 push `/goal clear`，空闲时在 agent idle 后用同一 Claude
+    会话执行一次独立 `/goal clear`；`/goal pause` 等 DSH 取消当前 turn 后同样清除
+    原生 goal，但 DSH goal 保持 paused，`/goal resume` 再启动。
+  - 若 goal round 无法替换成单条原生命令（例如一个新 Claude 链的提示里还带着更早
+    的 DSH 历史），本轮退回本地 DSH goal round，并且只为这一轮临时桥接
+    `create_goal`/`get_goal`/`update_goal`，让本地 goal 仍可读、可完成；正常原生
+    路径不会桥接 goal 工具，也不会有额外的 goal 工具 schema token。
+  - 一旦 `create_goal`/`update_goal` 被部署主动桥接（`bridgeToolNames`，或
+    `bridgeTools` 不是 `'plugins'`），原生 goal 双向映射自动关闭，DSH goal 工具
+    重新成为唯一所有者。
+  - Claude 原生 goal 条件最长 4000 字符；空目标或超长目标留在本地 goal round 路径。
 
 背景：CLI 只有在宿主注册了 `canUseTool` 时才提供原生 `AskUserQuestion`；早期版本
 只把 `canUseTool` 当作允许/拒绝通道，无法渲染选择题，于是摘掉原生工具、让模型
@@ -691,7 +705,7 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `coreTools` | _(unset)_ | `bridgeTools:'plugins'` 时用于覆盖内置的 DSH 核心工具名集合 |
 | `bridgeToolNames` | `[]` | 即使属于 DSH 核心工具也强制桥接的名字。默认不强制：`AskUserQuestion` 与原生 goal 由驱动在代码里映射，不再用同名 DSH 工具替代 |
 | `mapNativeAskUserQuestion` | `true` | 拦截 Claude 原生 `AskUserQuestion`，经 DSH 的 `userQuestions` 服务弹出问题卡片，并把选择/自定义文本回填为 `updatedInput.answers`。宿主没有该服务时退回旧行为（需要时桥接 DSH `ask_user_question`，否则不提供原生提问工具） |
-| `mapNativeGoals` | `true` | 把 SDK 的 `active_goal` 镜像到 DSH goal 行（只显示，不启用 DSH 的 goal-round driver，Claude 自己跑 goal 循环）。若本轮桥接了 DSH 的 `create_goal`/`update_goal`，自动不镜像，以免两套 goal 争抢 |
+| `mapNativeGoals` | `true` | DSH 与 Claude 的双向 goal 映射：DSH `/goal` 的 goal round 正常路径替换成一条 Claude 原生 `/goal <objective>`，`active_goal` 镜像回 DSH goal 行（只显示，不启用 DSH 的 goal-round driver）；`/goal edit`、`clear`、`pause`、`resume` 转成原生控制。仅当 DSH 的 `create_goal`/`update_goal` 未被桥接时生效；一旦桥接自动关闭，由 DSH goal 工具拥有 goal 行。`false` 关闭两个方向 |
 | `systemPromptMode` | `'full'` | 系统提示：`'full'` 追加 DSH 组装的完整提示与 system 消息；`'user'` 只追加操作者指令文件（`AGENTS.md` 仍以 user 消息送达，会重复）；`'none'` 不追加，只用 Claude Code 自带预设（`AGENTS.md` 与 skills 仍以 user 消息送达） |
 | `userPromptFiles` | _(unset)_ | `systemPromptMode:'user'` 的指令文件（绝对路径）；默认 `~/.dsh/AGENTS.md` + 工作区及其上级目录的 `AGENTS.md`，合计上限 64 KiB |
 | `registerCatalog` | `true` | 进模型选择器 |
@@ -773,7 +787,8 @@ node test-background-tasks.mjs             # 主模型路径 waitForBackgroundTa
 node test-subagent-background-tasks.mjs    # subagent 路径 waitForBackgroundTasks（离线单测）
 node test-thinking-stream.mjs              # 思考块可见性（真实 SDK；NO_SUMMARY=1 验心跳兜底）
 node test-ask-user-question.mjs            # 旧版 AskUserQuestion 屏蔽兜底 + 静默失败旁白（离线单测）
-node --test test/native-mapping.test.mjs   # 原生 AskUserQuestion / active_goal 代码映射（离线单测）
+node --test test/native-mapping.test.mjs   # 原生 AskUserQuestion / active_goal 镜像（离线单测）
+node --test test/native-goal-routing.test.mjs # DSH goal <-> Claude 原生 /goal 双向路由（离线单测）
 ```
 
 ## 路线图（未做）

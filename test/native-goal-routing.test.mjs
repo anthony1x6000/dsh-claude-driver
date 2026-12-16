@@ -386,7 +386,7 @@ test('nativeGoalControlMessage is a plain streamed user message whose slash comm
   assert.ok(!('client_composed' in message), 'client_composed would disable slash dispatch')
 })
 
-function handlerHarness({ goal = activeGoal(), push = false, mirroring = false, enabled = true, claude = true } = {}) {
+function handlerHarness({ goal = activeGoal(), push: acceptPush = false, mirroring = false, enabled = true, claude = true } = {}) {
   const agent = makeAgent('dsh-handler')
   const goals = goalService(goal)
   const pushes = []
@@ -396,8 +396,8 @@ function handlerHarness({ goal = activeGoal(), push = false, mirroring = false, 
     settings: { provider: 'claude-code', mapNativeGoals: enabled },
     isClaudeAgent: () => claude,
     pushControl: (target, prompt) => {
-      pushes.push([target, prompt])
-      return push
+      if (acceptPush) pushes.push([target, prompt])
+      return acceptPush
     },
     scheduleControl: (target, prompt, isCurrent) => schedules.push({ target, prompt, isCurrent }),
     isMirroring: () => mirroring,

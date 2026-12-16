@@ -16,7 +16,12 @@ const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
 test("bridgeTools:'plugins' keeps plugin tools and drops DSH core twins", () => {
   const schemas = [schema('bash'), schema('read'), schema('plugin_manager'), schema('ask_user_question'), schema('notion_search'), schema('cu_status')]
   const selected = selectBridgeSchemas(schemas, { bridgeTools: 'plugins' })
-  assert.deepEqual(selected.map((s) => s.name), ['ask_user_question', 'notion_search', 'cu_status'])
+  assert.deepEqual(selected.map((s) => s.name), ['notion_search', 'cu_status'])
+  assert.deepEqual(
+    selectBridgeSchemas(schemas, { bridgeTools: 'plugins', bridgeToolNames: ['ask_user_question'] }).map((s) => s.name),
+    ['ask_user_question', 'notion_search', 'cu_status'],
+    'explicit bridgeToolNames still force a core tool across',
+  )
 })
 
 test("bridgeTools:'plugins' honours coreTools and bridgeToolNames overrides", () => {
@@ -97,4 +102,3 @@ test('the prewarm key changes when the prompt mode or the operator files change'
     rmSync(dir, { recursive: true, force: true })
   }
 })
-

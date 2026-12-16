@@ -1,6 +1,7 @@
-// Where DSH and Claude Code both have a feature, the DSH one is the source of
-// truth on a claude-code turn: Claude's built-in duplicate is withheld so the
-// model uses the DSH tool (which DSH renders, persists and governs).
+// `preferDshTools: true` is the opt-in policy that makes a bridged DSH tool own
+// its Claude built-in twin. Claude keeps every native tool by default; the
+// driver maps native calls onto DSH cards and only code-maps the native control
+// surfaces (AskUserQuestion, goals) that need host UI.
 //
 // `read_image` is NOT one of the withheld built-ins: its image block crosses
 // the MCP boundary as image content, so Claude reads pixels through the DSH
@@ -12,10 +13,10 @@ import { buildSdkOptions, buildToolBridge, DSH_OWNED_BUILTINS } from '../lib/ind
 const agent = { id: 'a' }
 const ctx = { logger: { info() {}, warn() {} }, get: (n) => (n === 'tools' ? { execute: async () => ({ content: [] }) } : n === 'agents' ? { currentInitiator: () => agent } : undefined) }
 const schema = (name) => ({ name, description: name, parameters: { type: 'object', properties: {} } })
-function optionsWith(names) {
+function optionsWith(names, extra = {}) {
   const options = { provider: 'claude-code', model: 'sonnet', messages: [], tools: names.map(schema) }
   const controller = new AbortController()
-  const settings = { model: 'sonnet', nativeToolCards: false }
+  const settings = { model: 'sonnet', nativeToolCards: false, preferDshTools: true, ...extra }
   const bridge = buildToolBridge(ctx, options, settings, controller)
   return buildSdkOptions(ctx, options, settings, { controller, model: 'sonnet', bridge })
 }
@@ -46,12 +47,14 @@ test('a Claude built-in stays when DSH does not offer the equivalent', () => {
   for (const t of ['EnterPlanMode', 'CronCreate', 'TodoWrite', 'WebSearch']) assert.ok(!(sdk.disallowedTools ?? []).includes(t), t)
 })
 
-test('preferDshTools:false keeps every Claude built-in', () => {
-  const options = { provider: 'claude-code', model: 'sonnet', messages: [], tools: ['exit_plan_mode', 'web_search'].map(schema) }
+test('by default every Claude built-in stays; preferDshTools is opt-in', () => {
+  const options = { provider: 'claude-code', model: 'sonnet', messages: [], tools: ['exit_plan_mode', 'web_search', 'todo_write'].map(schema) }
   const controller = new AbortController()
-  const settings = { model: 'sonnet', nativeToolCards: false, preferDshTools: false }
+  const settings = { model: 'sonnet', nativeToolCards: false }
   const sdk = buildSdkOptions(ctx, options, settings, { controller, model: 'sonnet', bridge: buildToolBridge(ctx, options, settings, controller) })
-  assert.ok(!(sdk.disallowedTools ?? []).includes('ExitPlanMode'))
+  for (const t of ['EnterPlanMode', 'ExitPlanMode', 'TodoWrite', 'WebSearch', 'WebFetch']) {
+    assert.ok(!(sdk.disallowedTools ?? []).includes(t), t)
+  }
 })
 
 test('the overlap table is exported for the feature map', () => {

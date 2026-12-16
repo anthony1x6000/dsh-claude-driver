@@ -57,7 +57,7 @@ A claude-code turn pays for three layers: Claude Code's own preset, the DSH syst
 
 ### Bridge plugin tools only
 
-`bridgeTools: 'plugins'` bridges every tool outside `DSH_CORE_TOOLS`; `coreTools` replaces that list and `bridgeToolNames` forces individual names through (the DSH ask card stays bridged by default). Claude Code's built-ins remain the only core toolset, and `builtinToolCards` mirrors each built-in call and result 1:1 onto the matching DSH card (`bash`, `read`, `edit`, …), so the GUI and approval flow are unchanged.
+`bridgeTools: 'plugins'` bridges every tool outside `DSH_CORE_TOOLS`; `coreTools` replaces that list and `bridgeToolNames` forces individual names through. By default no DSH core tool is forced through, and Claude Code's built-ins remain the only core toolset. `builtinToolCards` mirrors each built-in call and result 1:1 onto the matching DSH card (`bash`, `read`, `edit`, …), so the GUI and approval flow are unchanged. The two native control surfaces that need a host UI are mapped in code, the way T3 Code does it: `AskUserQuestion` is answered through DSH's question service and its labels are returned as `updatedInput.answers`; SDK `active_goal` messages are mirrored into DSH's goal row. See `mapNativeAskUserQuestion` and `mapNativeGoals`.
 
 Measured on a 65-tool web session: the bridged schemas are 63 KB ≈ 15.7k tokens per turn, of which ≈ 6.6k are the DSH twins of built-ins (`bash`, `read`, `edit`, `glob`, `grep`, `web_*`, `job_*`, `schedule_*`, …). Plugin tools (cu ≈ 4.4k, blender ≈ 2.7k, notion ≈ 0.9k) still cross the bridge. Core tools that stay unbridged — `skill`, `present`, `schedule_*`, `subagent`, `job_*`, the goal tools — must be named in `bridgeToolNames` if Claude should see them.
 
@@ -346,41 +346,32 @@ harvestOrphanedSubagents: true    # 默认；false 完全关闭
 `~/.dsh/.agent-presets/<preset>/agent.cordis.yml` persona 与 `~/.claude/CLAUDE.md`，
 对 DSH 主模型与被委派的 Claude Code 双侧强制。
 
-## 模型提问却弹不出选择卡片（disableBuiltinAskUserQuestion）
+## 原生提问与目标（代码映射）
 
-症状：模型说"我问了你一个问题"，但你屏幕上**什么都没出现**，模型那边收到的是
-`The user did not answer the questions.`
+Claude Code 的原生工具默认全部保留。需要宿主界面的两类原生状态由驱动在代码里
+接到 DSH，不要求模型改叫同名 DSH 工具（与 T3 Code 的 adapter 做法一致）：
 
-原因链有两环：
+- **AskUserQuestion**：`canUseTool` 接到原生提问，转换成 DSH `userQuestions` 的
+  问题请求；卡片显示并收到回答后，把 `selected`、`custom` 按题目文本回填到
+  `updatedInput.answers`，Claude 继续执行自己的原生工具。这条路径不需要桥接 DSH
+  的 `ask_user_question`。`mapNativeAskUserQuestion:false` 才回到旧方案：桥接 DSH
+  `ask_user_question`，并屏蔽原生提问。
+- **Goals**：Claude 自己的 `SetGoal` / `/goal` 由 Claude 驱动并检验；SDK 的
+  `active_goal` 帧（条件、iterations、`last_reason`、清空）镜像到 DSH 的 goal 行。
+  镜像 goal 创建后立即 disarm，DSH 的 goal-round driver 不会再发 `<goal_round>`；
+  它只显示目标与完成状态。DSH 的暂停/恢复按钮不会转发给 Claude。本轮若桥接了
+  DSH 的 `create_goal`/`update_goal`，native 镜像自动关闭，DSH goal 工具保持唯一
+  所有者。
 
-**① 内置 `AskUserQuestion` 是被 `canUseTool` 顺带放出来的。** CLI 用「宿主有没有注册
-`canUseTool`」来判断「这个宿主有没有交互界面」。实测（CLI 2.1.258 / SDK 0.3.260，
-只改一个变量）：
+背景：CLI 只有在宿主注册了 `canUseTool` 时才提供原生 `AskUserQuestion`；早期版本
+只把 `canUseTool` 当作允许/拒绝通道，无法渲染选择题，于是摘掉原生工具、让模型
+改用 DSH 的 `ask_user_question`。现在驱动会在回调里等待 DSH 的真正回答，再把答案
+注入回原生工具，所以不再摘它。
 
-| 配置 | 工具总数 | 是否提供 `AskUserQuestion` |
-|---|---|---|
-| 裸 query | 29 | 否 |
-| `+ canUseTool` | **32** | **是** |
-| `+ canUseTool + disallowedTools:['AskUserQuestion']` | 31 | 否 |
-
-而本驱动**只要桥接了任何 DSH 工具就必装 `canUseTool`**，于是每个正常会话都被塞进一个
-假的交互能力声明。但 `canUseTool` 只能回答「允许/拒绝」，**它不会渲染选择题**——
-CLI 把对话框 park 给一个永远不会显示它的宿主，到期返回「用户未作答」。
-
-**② 整个过程在 GUI 里完全静默。** 原生卡片只发给**桥接的 DSH 工具**
-（`rendersCard` 只匹配 `bridgedNames`），内置工具的兜底是 `showToolProgress`，
-而它默认关。两条路都断 ⇒ 一次完整的「提问→等待→超时」零痕迹。
-
-修法（默认开）：
-
-- `disableBuiltinAskUserQuestion: true` → 把内置版摘掉，模型回落到 DSH 自己的
-  `ask_user_question`（它是桥接工具，有真卡片）。**有护栏**：只在这一轮确实桥接了
-  `ask_user_question` 时才屏蔽，否则会把模型唯一的提问途径也掐掉，让它闷头猜。
-- `narrateBuiltinToolErrors: true` → 内置工具返回 `is_error`，或返回「未作答」哨兵时，
-  补一行旁白。**静默失败比报错难查十倍**，这条是兜底。
-
-两个工具长得像但不是一个：内置版参数是 `multiSelect`（驼峰），DSH 版是
-`multi_select`（下划线）——看到驼峰就说明模型用错了工具。
+`disableBuiltinAskUserQuestion` 只作为兜底保留：映射关闭且桥接了 DSH ask 工具，
+或宿主没有 `userQuestions` 服务时，不提供没有可用回答路径的原生提问。
+`narrateBuiltinToolErrors` 仍然保留：内置工具失败或返回「未作答」哨兵时补一行旁白，
+避免静默失败。
 
 ## 思考过程可见性（thinkingDisplay / thinkingHeartbeat）
 
@@ -657,7 +648,7 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `pulseMs` | `10000` | 静默多久后显示「仍在工作」心跳（之后间隔逐步拉长到 60 秒封顶）；`0` 关闭 |
 | `builtinToolCards` | `true` | Claude Code 内置工具（Bash/Read/Edit/Write/Grep/Glob/WebFetch/WebSearch…）渲染为 DSH 原生工具卡片，而不是思考块里的文字行；`false` 恢复文字旁白 |
 | `autoInstallCli` | `true` | 本机没有可用的 Claude Code CLI 时才自动安装（先检查：配置路径 → SDK 自带 → 私有安装 → `~/.local/bin` → PATH）；`false` 只报告不安装 |
-| `preferDshTools` | `true` | DSH 提供同类功能时（计划模式、定时、待办、网页搜索/抓取），隐藏 Claude Code 的重复内置工具（`EnterPlanMode`/`ExitPlanMode`、`Cron*`、`TodoWrite`、`WebSearch`/`WebFetch`），以 DSH 为准 |
+| `preferDshTools` | `false` | 显式设为 `true` 时，若某 DSH 同类工具已桥接（计划模式、定时、待办、网页搜索/抓取），隐藏 Claude Code 的重复内置工具（`EnterPlanMode`/`ExitPlanMode`、`Cron*`、`TodoWrite`、`WebSearch`/`WebFetch`）。默认关闭：原生工具全部保留，由代码映射到 DSH 界面 |
 | `nativeCompaction` | _(已忽略)_ | 兼容保留的旧开关：压缩现在**只**走 Claude 自己的 `/compact`（同一 session id），失败时报错（`NATIVE_COMPACTION`）、绝不清链或另开会话；设 `false` 无效果 |
 | `usageStopPercent` | `95` | 5 小时套餐窗口用到此百分比时，当前回合在安全边界停下（保留已完成的工具结果），到窗口重置前拒绝所有 Claude 回合（含子代理）；`false` 关闭 |
 | `weeklyStopPercent` | `98` | 每周套餐窗口用到此百分比时执行同样的停摆（窗口按天重置，停摆可能持续数天）；`false` 关闭 |
@@ -698,13 +689,15 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `nativeToolCards` | `true` | 桥接工具原生卡片 |
 | `bridgeTools` | `true` | DSH 工具桥接：`true` 全桥，`'plugins'` 只桥接 `DSH_CORE_TOOLS` 之外的插件工具（Claude 内置工具就是核心工具集，DSH 同名工具不再重复下发），`false` 全关 |
 | `coreTools` | _(unset)_ | `bridgeTools:'plugins'` 时用于覆盖内置的 DSH 核心工具名集合 |
-| `bridgeToolNames` | `['ask_user_question']` | 即使属于 DSH 核心工具也强制桥接的名字；内置 `AskUserQuestion` 在 DSH 里无法渲染，所以默认保留 DSH 提问卡片 |
+| `bridgeToolNames` | `[]` | 即使属于 DSH 核心工具也强制桥接的名字。默认不强制：`AskUserQuestion` 与原生 goal 由驱动在代码里映射，不再用同名 DSH 工具替代 |
+| `mapNativeAskUserQuestion` | `true` | 拦截 Claude 原生 `AskUserQuestion`，经 DSH 的 `userQuestions` 服务弹出问题卡片，并把选择/自定义文本回填为 `updatedInput.answers`。宿主没有该服务时退回旧行为（需要时桥接 DSH `ask_user_question`，否则不提供原生提问工具） |
+| `mapNativeGoals` | `true` | 把 SDK 的 `active_goal` 镜像到 DSH goal 行（只显示，不启用 DSH 的 goal-round driver，Claude 自己跑 goal 循环）。若本轮桥接了 DSH 的 `create_goal`/`update_goal`，自动不镜像，以免两套 goal 争抢 |
 | `systemPromptMode` | `'full'` | 系统提示：`'full'` 追加 DSH 组装的完整提示与 system 消息；`'user'` 只追加操作者指令文件（`AGENTS.md` 仍以 user 消息送达，会重复）；`'none'` 不追加，只用 Claude Code 自带预设（`AGENTS.md` 与 skills 仍以 user 消息送达） |
 | `userPromptFiles` | _(unset)_ | `systemPromptMode:'user'` 的指令文件（绝对路径）；默认 `~/.dsh/AGENTS.md` + 工作区及其上级目录的 `AGENTS.md`，合计上限 64 KiB |
 | `registerCatalog` | `true` | 进模型选择器 |
 | `waitForBackgroundTasks` | `true` | 持有本步直到后台任务跑完（否则它们被杀） |
 | `harvestOrphanedSubagents` | `true` | 下一轮抢救随进程死掉的子代理产出 |
-| `disableBuiltinAskUserQuestion` | `true` | 屏蔽 Claude 内置 `AskUserQuestion`（DSH 无法渲染，见下节） |
+| `disableBuiltinAskUserQuestion` | `true` | 在没有可用回答路径时屏蔽 Claude 内置 `AskUserQuestion`（映射关闭且桥接了 DSH ask 工具，或宿主没有 `userQuestions` 服务）。映射可用时不会屏蔽 |
 | `narrateBuiltinToolErrors` | `true` | 内置工具调用失败时补一行旁白，杜绝静默失败 |
 | `disallowedTools` | `undefined` | 额外不提供给 Claude Code 的工具名；主回合与 `claude-code` 子代理都会收到，并会传入 Claude 自己的 `Agent`/`Task` 子代理。`Artifact` 还能阻止 `claude-artifacts` 连接器出现，止住工具块形态切换造成的缓存重写；最小配置的 25 个名字见「省 token」 |
 | `strictMcpConfig` | `false` | 设为 `true` 时把 SDK 的 `strictMcpConfig` 传下去：只保留显式传入的 `dsh-tools` 桥，不加载 `claude.ai`/动态 MCP 连接器；主回合与 `claude-code` 子代理都生效。用于确定性，不是省 token（实测约 10 token 差异），也不能替代 `disallowedTools` 对 `Artifact` 的禁止 |
@@ -779,7 +772,8 @@ node test-cross-model-and-fresh.mjs # 跨模型配对 + 清链/命令
 node test-background-tasks.mjs             # 主模型路径 waitForBackgroundTasks（离线单测）
 node test-subagent-background-tasks.mjs    # subagent 路径 waitForBackgroundTasks（离线单测）
 node test-thinking-stream.mjs              # 思考块可见性（真实 SDK；NO_SUMMARY=1 验心跳兜底）
-node test-ask-user-question.mjs            # 内置 AskUserQuestion 屏蔽 + 静默失败旁白（离线单测）
+node test-ask-user-question.mjs            # 旧版 AskUserQuestion 屏蔽兜底 + 静默失败旁白（离线单测）
+node --test test/native-mapping.test.mjs   # 原生 AskUserQuestion / active_goal 代码映射（离线单测）
 ```
 
 ## 路线图（未做）

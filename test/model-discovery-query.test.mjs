@@ -11,13 +11,15 @@ const ctx = { get: () => undefined, logger: { info() {}, warn() {} } }
 
 test('model discovery sends no user turn and returns supportedModels()', async () => {
   let seen
-  let yielded = false
+  let firstMessage
   const models = [{ value: 'sonnet', displayName: 'Sonnet' }]
   const queryImpl = ({ prompt, options }) => {
     seen = { prompt, options }
     if (typeof prompt !== 'string') {
-      prompt[Symbol.asyncIterator]().next().then(() => {
-        yielded = true
+      // Read the first item the SDK's streamInput would see. Closing an empty
+      // control input resolves this with `done`, which is not a message.
+      prompt[Symbol.asyncIterator]().next().then((next) => {
+        if (!next.done) firstMessage = next.value
       })
     }
     return { supportedModels: async () => models }
@@ -27,6 +29,6 @@ test('model discovery sends no user turn and returns supportedModels()', async (
   assert.deepEqual(result, models)
   assert.notEqual(typeof seen.prompt, 'string', 'a string prompt is sent to the model as a user turn')
   assert.equal(typeof seen.prompt?.[Symbol.asyncIterator], 'function', 'the prompt must be an open AsyncIterable')
-  assert.equal(yielded, false, 'the discovery input must not yield a user message')
+  assert.equal(firstMessage, undefined, 'the discovery input must not yield a user message')
   assert.equal(seen.options.abortController.signal.aborted, true, 'the discovery process is still torn down')
 })

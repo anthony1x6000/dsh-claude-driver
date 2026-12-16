@@ -52,6 +52,28 @@ test('model discovery spawns through the low-priority hook', async () => {
   assert.equal(seen.abortController.signal.aborted, true, 'discovery still aborts its process')
 })
 
+test('the claude-code subagent forwards disallowedTools like the main route', async () => {
+  let seen
+  const provider = createClaudeCodeProvider({
+    disallowedTools: ['Artifact'],
+    queryImpl: ({ options }) => {
+      seen = options
+      return (async function* () {
+        yield { type: 'result', subtype: 'success', session_id: 's', result: 'ok', usage: { input_tokens: 1, output_tokens: 1 } }
+      })()
+    },
+  })
+  const handle = await provider.start({
+    prompt: [{ type: 'text', text: 'q' }],
+    cwd: process.cwd(),
+    parent: { session: { id: 's', header: { cwd: process.cwd() } } },
+    signal: new AbortController().signal,
+  })
+  await withTimeout(handle.result, 5000, 'subagent')
+  await handle.dispose()
+  assert.deepEqual(seen.disallowedTools, ['Artifact'])
+})
+
 test('the claude-code subagent spawns through the low-priority hook', async () => {
   let seen
   const provider = createClaudeCodeProvider({

@@ -165,7 +165,7 @@ test('the claude-code subagent follows the delegating session’s DSH permission
   }
   for (const [sandbox, mode, flag] of [['danger-full-access', 'bypassPermissions', true], ['workspace-write', 'acceptEdits', undefined], ['read-only', 'plan', undefined]]) {
     const { ctx, session } = dshCtx({ sandbox })
-    session.meta = { cwd: '/tmp' }
+    session.header = { cwd: '/tmp' }
     const handle = await createClaudeCodeProvider({ queryImpl }, ctx).start({ prompt: [{ type: 'text', text: 'q' }], parent: { session }, signal: new AbortController().signal })
     await handle.result
     await handle.dispose()
@@ -178,7 +178,7 @@ test('a settings object carrying permissionMode: undefined (apply() defaults) do
   const { createClaudeCodeProvider } = await import('../lib/subagent-provider.js')
   let seen
   const queryImpl = ({ options }) => { seen = options; return (async function* () { yield { type: 'result', subtype: 'success', result: 'ok', session_id: 's' } })() }
-  const handle = await createClaudeCodeProvider({ queryImpl, permissionMode: undefined }, undefined).start({ prompt: [{ type: 'text', text: 'q' }], parent: { session: { id: 'x', meta: { cwd: '/tmp' } } }, signal: new AbortController().signal })
+  const handle = await createClaudeCodeProvider({ queryImpl, permissionMode: undefined }, undefined).start({ prompt: [{ type: 'text', text: 'q' }], parent: { session: { id: 'x', header: { cwd: '/tmp' } } }, signal: new AbortController().signal })
   await handle.result
   assert.equal(seen.permissionMode, 'acceptEdits')
 })

@@ -170,6 +170,7 @@ test('the tool tells the model to brief the child like an intern and to delegate
   assert.match(definition.description, /Do not ask permission|whenever|judge/i)
   assert.match(definition.description, /provider\/model/)
   assert.deepEqual(definition.parameters.required, ['prompt', 'description'])
+  assert.equal(definition.parameters.properties.name, undefined, 'DSH assigns the child name itself')
   assert.equal(definition.output.schema.type, 'object')
 })
 
@@ -190,6 +191,7 @@ test('execute blocks on a fresh DSH child on the chosen model and returns its an
   assert.equal(spec.parent, agent)
   assert.equal(spec.provider, DEFAULT_SUBAGENT_PROVIDER)
   assert.equal(spec.label, 'bug report')
+  assert.equal('name' in spec, false, 'DSH 0.3 rejects a caller-supplied activation name')
   assert.deepEqual(spec.prompt, [{ type: 'text', text: 'Read a.js and report the bug.' }])
   assert.deepEqual(spec.agentOptions, { provider: 'opencode-go', model: DEEPSEEK_PREFERRED_MODEL })
 })

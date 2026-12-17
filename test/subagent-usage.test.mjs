@@ -22,8 +22,18 @@ afterEach(() => {
 const request = () => ({
   label: 'child',
   prompt: [{ type: 'text', text: 'do the task' }],
-  parent: { session: { meta: { cwd: process.cwd() } } },
+  parent: { session: { header: { cwd: process.cwd() } } },
   signal: new AbortController().signal,
+})
+
+test('the provider advertises the DSH 0.3 start capabilities it does not support', () => {
+  const provider = createClaudeCodeProvider({ cwd: process.cwd() })
+  assert.deepEqual(provider.capabilities, {
+    agentOptions: false,
+    agentPreset: false,
+    outputSchema: false,
+    depthLimit: false,
+  })
 })
 
 function queryOf(frames, { seen = {}, abortAware = false } = {}) {
@@ -112,7 +122,7 @@ test('a rejected rate_limit_event stops the subagent run and latches the account
   await run.dispose()
   assert.equal(seen.aborted, true)
   assert.equal(result.stopReason, 'error')
-  assert.match(result.detail ?? '', /paused|5-hour|resets/i)
+  assert.match(result.diagnostic ?? '', /paused|5-hour|resets/i)
   assert.equal(usageGuard.stopped(), true)
 })
 
@@ -131,7 +141,7 @@ test('the subagent\'s own reported usage trips the account guard so the main rou
   const result = await run.result
   assert.equal(seen.aborted, true, 'the subagent run is aborted at the trip')
   assert.equal(usageGuard.stopped(), true)
-  assert.match(result.detail ?? '', /paused|resets/i)
+  assert.match(result.diagnostic ?? '', /paused|resets/i)
 })
 
 test('a trip on another Claude run aborts an in-flight subagent run at once', async () => {
@@ -153,6 +163,6 @@ test('a trip on another Claude run aborts an in-flight subagent run at once', as
   const settled = await result
   assert.equal(seen.aborted, true)
   assert.equal(settled.stopReason, 'error')
-  assert.match(settled.detail ?? '', /paused|resets/i)
+  assert.match(settled.diagnostic ?? '', /paused|resets/i)
   unblock?.()
 })

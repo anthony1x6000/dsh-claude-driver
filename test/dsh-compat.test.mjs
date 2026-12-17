@@ -34,6 +34,11 @@ test('cordis peer range stays on the v4 line DSH ships', () => {
   assert.equal(major(range), 4)
 })
 
+test('manifest targets DSH 0.3 and its session-store runtime', () => {
+  assert.equal(manifest.engines?.dsh, '^0.3.0-rc.2')
+  assert.equal(manifest.peerDependencies?.['@deepseek-ai/dsh-session-store'], '^0.3.0-rc.2')
+})
+
 test('driver hooks the llm/stream waterfall and session/event firehose', () => {
   assert.match(source, /ctx\.on\('llm\/stream'/)
   assert.match(source, /ctx\.on\('session\/event'/)

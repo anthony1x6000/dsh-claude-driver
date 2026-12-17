@@ -32,7 +32,7 @@ async function delegatedRunOptions(config) {
   const provider = createClaudeCodeProvider({ ...config, queryImpl: recordingQuery(seen) })
   const handle = await provider.start({
     prompt: [{ type: 'text', text: 'q' }],
-    parent: { session: { meta: { cwd: process.cwd() } } },
+    parent: { session: { header: { cwd: process.cwd() } } },
     signal: new AbortController().signal,
   })
   await withTimeout(handle.result, 5000, 'subagent')

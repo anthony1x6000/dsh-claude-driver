@@ -37,7 +37,12 @@ test('imageRequestPricing answers synchronously with no pricing (meter uses its 
 })
 
 test('imageRequestTarget preserves the normalized image', () => {
-  assert.deepEqual(adapter.imageRequestTarget('claude-code', 'sonnet', image), { width: 640, height: 480, maxBytes: 1234 })
+  assert.deepEqual(adapter.imageRequestTarget('claude-code', 'sonnet', image), {
+    width: 640,
+    height: 480,
+    maxImageBytes: 1234,
+    imageTargetBytes: 1234,
+  })
 })
 
 test('the parser reads method names from a real-shaped declaration', () => {

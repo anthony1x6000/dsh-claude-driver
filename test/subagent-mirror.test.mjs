@@ -23,25 +23,47 @@ function harness({ store = true, prepareThrows = false, persist = true, parent =
   const disposed = []
   const ops = []
   const stored = []
+  const metas = new Map()
+  const sessionPersistence = {
+    async create(header) {
+      ops.push('persist')
+      stored.push(header)
+      return { append() {}, close() {}, flush() {} }
+    },
+  }
+  const sessionData = {
+    async create(id, meta) {
+      ops.push('create')
+      metas.set(id, meta)
+      const header = {
+        id,
+        createdAt: 2_000,
+        parentSession: meta?.parentSession,
+        origin: meta?.origin,
+        ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
+      }
+      if (persist) await sessionPersistence.create(header)
+      return {
+        header,
+        append() {},
+        async flush() { ops.push('flush') },
+        async close() { ops.push('close') },
+      }
+    },
+  }
   const sessions = {
-    prepare(_id, options) {
+    prepare(data, options) {
       if (prepareThrows) throw new Error('session store is down')
       const child = realShapedSession()
-      child.id = `session-child-${created.length + 1}`
-      child.header = {
-        id: child.id,
-        createdAt: 2_000,
-        parentSession: options?.meta?.parentSession,
-        origin: options?.meta?.origin,
-        ...(options?.meta?.cwd === undefined ? {} : { cwd: options.meta.cwd }),
-      }
+      child.id = data.header.id
+      child.header = data.header
       const append = child.append
       child.append = (type, data, opts) => {
         ops.push(`append:${type}`)
         return append(type, data, opts)
       }
       ops.push('prepare')
-      created.push({ child, options })
+      created.push({ child, data, options, meta: metas.get(data.header.id) })
       return child
     },
     enter() {
@@ -50,29 +72,30 @@ function harness({ store = true, prepareThrows = false, persist = true, parent =
     },
     announce() { ops.push('announce') },
   }
-  const sessionPersistence = {
-    async create(header) {
-      ops.push('persist')
-      stored.push(header)
-      return { append() {}, close() {}, flush() {} }
-    },
-  }
   const warnings = []
   const logger = { warn: (line) => { warnings.push(String(line)) } }
   const ctx = {
     get: (name) => {
       if (!store) return undefined
       if (name === 'sessions') return sessions
+      if (name === 'sessionData') return sessionData
       if (name === 'sessionPersistence' && persist) return sessionPersistence
       return undefined
     },
     effect: (execute) => {
+      const cleanups = []
       const result = execute()
       if (result !== undefined && typeof result.next === 'function') {
         let step = result.next()
-        while (step.done !== true) step = result.next()
+        while (step.done !== true) {
+          if (typeof step.value === 'function') cleanups.push(step.value)
+          step = result.next()
+        }
       }
-      return () => { disposed.push('effect') }
+      return () => {
+        disposed.push('effect')
+        for (const cleanup of cleanups.reverse()) cleanup()
+      }
     },
   }
   const mirror = createSubagentMirror({ ctx, parentSession: parent, logger })
@@ -131,8 +154,9 @@ test('a subagent launch becomes a child session with its prompt, linked from the
   const { parent, mirror, created } = harness()
   await mirror.noteAssistantMessage(agentCall('t1'))
   assert.equal(created.length, 1)
-  const { child, options } = created[0]
-  assert.deepEqual(options.meta, { parentSession: 'session-parent', origin: 'subagent', cwd: '/home/virt/Projects/work' })
+  const { child, options, meta } = created[0]
+  assert.deepEqual(meta, { parentSession: 'session-parent', origin: 'subagent', cwd: '/home/virt/Projects/work' })
+  assert.deepEqual(options, { mode: 'create' })
   const [descriptor] = eventsOf(child, 'subagent/descriptor')
   assert.deepEqual(descriptor.data, { version: 3, mode: 'one-shot', provider: 'claude-code', label: 'Map the cost path' })
   assert.deepEqual(typesOf(child), ['subagent/descriptor', 'turn/start', 'step/start', 'user/message'])
@@ -219,7 +243,7 @@ test('the launch result closes the child turn without duplicating forwarded text
   assert.deepEqual(texts, ['The hot path is flush().'])
   assert.deepEqual(eventsOf(child, 'step/end')[0].data, { turn: 1, step: 1 })
   assert.deepEqual(eventsOf(child, 'turn/end')[0].data, { turn: 1, reason: { kind: 'completed' } })
-  assert.deepEqual(disposed, ['effect'])
+  assert.deepEqual(disposed, ['effect', 'detach'])
 })
 
 test('without forwarded text the launch result becomes the child\'s closing message', async () => {
@@ -262,7 +286,7 @@ test('mirrors still open at run end close as interrupted', async () => {
   mirror.finishAll()
   const child = created[0].child
   assert.deepEqual(eventsOf(child, 'turn/end')[0].data, { turn: 1, reason: { kind: 'interrupted' } })
-  assert.deepEqual(disposed, ['effect'])
+  assert.deepEqual(disposed, ['effect', 'detach'])
   mirror.finishAll() // idempotent
   assert.equal(eventsOf(child, 'turn/end').length, 1)
 })
@@ -292,7 +316,7 @@ test('a subagent that starts a subagent nests under its own session', async () =
   }]))
   assert.equal(created.length, 2)
   const inner = created[1]
-  assert.equal(inner.options.meta.parentSession, created[0].child.id)
+  assert.equal(inner.meta.parentSession, created[0].child.id)
   const [catalog] = eventsOf(created[0].child, 'subagent/catalog')
   assert.equal(catalog.data.childId, inner.child.id)
   assert.equal(catalog.data.label, 'Inner sweep')
@@ -303,10 +327,12 @@ test('the child session is stored before its first event, so it survives detach'
   await mirror.noteAssistantMessage(agentCall('t1'))
   assert.equal(stored.length, 1)
   assert.equal(stored[0].id, created[0].child.id)
-  // Ordering matters: the persistence backend routes live events by session id,
-  // so the writer must exist before the session is published or the first
-  // append, and before the session is detached again.
-  assert.deepEqual(ops.slice(0, 5), ['prepare', 'persist', 'enter', 'announce', 'append:subagent/descriptor'])
+  // Ordering matters: sessionData.create stores the header (and persistence
+  // writer) before the session is prepared, entered, announced or appended to,
+  // and the session data is flushed before publication.
+  assert.deepEqual(ops.slice(0, 7), [
+    'create', 'persist', 'prepare', 'flush', 'enter', 'announce', 'append:subagent/descriptor',
+  ])
   assert.ok(ops.indexOf('persist') < ops.indexOf('append:user/message'))
 })
 
@@ -333,6 +359,7 @@ test('no session service, or a store that refuses, is logged and never thrown', 
   await broken.mirror.noteAssistantMessage(agentCall('t1')) // logged, never thrown
   assert.equal(broken.created.length, 0)
   assert.ok(broken.warnings.some((line) => line.includes('session not opened')))
+  assert.ok(broken.ops.includes('close'), 'the unused session data is closed after a prepare failure')
 })
 
 test('top-level traffic that launches no subagent is ignored', async () => {
@@ -349,21 +376,32 @@ test('the stream mirrors a real Claude subagent end to end', async () => {
   const parent = fakeParent()
   const created = []
   const sessions = {
-    prepare(_id, options) {
+    prepare(data, options) {
       const child = realShapedSession()
-      child.id = `session-child-${created.length + 1}`
-      child.header = { id: child.id, createdAt: 2_000, parentSession: options?.meta?.parentSession, origin: options?.meta?.origin }
-      created.push({ child, options })
+      child.id = data.header.id
+      child.header = data.header
+      created.push({ child, data, options })
       return child
     },
     enter() { return () => {} },
     announce() {},
+  }
+  const sessionData = {
+    async create(id, meta) {
+      return {
+        header: { id, createdAt: 2_000, ...meta },
+        append() {},
+        async flush() {},
+        async close() {},
+      }
+    },
   }
   const ctx = {
     logger: { info() {}, warn() {} },
     get: (name) => {
       if (name === 'agents') return { currentInitiator: () => ({ id: 'agent-1', session: parent }) }
       if (name === 'sessions') return sessions
+      if (name === 'sessionData') return sessionData
       return undefined
     },
     effect: (execute) => {
@@ -423,6 +461,13 @@ test('mirroring is off for an internal call (no subagent transcript for a title 
           announce() {},
         }
       }
+      if (name === 'sessionData') {
+        return {
+          async create(id) {
+            return { header: { id, createdAt: 1 }, append() {}, async flush() {}, async close() {} }
+          },
+        }
+      }
       return undefined
     },
     effect: (execute) => { execute(); return () => {} },
@@ -448,6 +493,7 @@ test('mirrorSubagents: false turns the feature off', async () => {
     get: (name) => {
       if (name === 'agents') return { currentInitiator: () => ({ id: 'agent-1', session: parent }) }
       if (name === 'sessions') return { prepare() { prepared += 1; return realShapedSession() }, enter() { return () => {} }, announce() {} }
+      if (name === 'sessionData') return { async create() { return { header: { id: 'x', createdAt: 1 }, append() {}, async flush() {}, async close() {} } } }
       return undefined
     },
     effect: (execute) => { execute(); return () => {} },

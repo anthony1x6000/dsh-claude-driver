@@ -84,7 +84,7 @@ test('subagent provider has no baked-in proxy either', async () => {
   const before = process.env.HTTPS_PROXY
   delete process.env.HTTPS_PROXY
   try {
-    const handle = await createClaudeCodeProvider({ queryImpl }).start({ prompt: [{ type: 'text', text: 'q' }], parent: { session: { meta: { cwd: '/tmp' } } }, signal: new AbortController().signal })
+    const handle = await createClaudeCodeProvider({ queryImpl }).start({ prompt: [{ type: 'text', text: 'q' }], parent: { session: { header: { cwd: '/tmp' } } }, signal: new AbortController().signal })
     await withTimeout(handle.result, 5000, 'subagent')
     await handle.dispose()
   } finally {
@@ -137,11 +137,11 @@ test('a slow-but-alive first token (after init) is not killed by the startup dea
 test('a subagent on a dead network settles with an error instead of hanging', async () => {
   const handle = await createClaudeCodeProvider({ queryImpl: deadNetworkQuery }).start({
     prompt: [{ type: 'text', text: 'q' }],
-    parent: { session: { meta: { cwd: '/tmp' } } },
+    parent: { session: { header: { cwd: '/tmp' } } },
     signal: new AbortController().signal,
   })
   const result = await withTimeout(handle.result, 8000, 'dead-network subagent')
   assert.equal(result.stopReason, 'error')
-  assert.match(result.detail, /reach|network|proxy/i)
+  assert.match(result.diagnostic, /reach|network|proxy/i)
   await handle.dispose()
 })

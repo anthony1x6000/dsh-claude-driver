@@ -12,7 +12,7 @@ const done = [{ type: 'assistant', session_id: 's', message: { content: [{ type:
 async function out(events) {
   const queryImpl = () => (async function* () { for (const e of [...events, ...done]) yield e })()
   const handle = await createClaudeCodeProvider({ queryImpl, waitForBackgroundTasks: true }).start({
-    prompt: [{ type: 'text', text: 'q' }], parent: { session: { meta: { cwd: '/tmp' } } }, signal: new AbortController().signal,
+    prompt: [{ type: 'text', text: 'q' }], parent: { session: { header: { cwd: '/tmp' } } }, signal: new AbortController().signal,
   })
   const result = await handle.result
   await handle.dispose()

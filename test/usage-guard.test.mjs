@@ -366,7 +366,7 @@ test('a subagent run is refused while the stop is in effect', async () => {
   const run = await provider.start({
     label: 'blocked',
     prompt: [{ type: 'text', text: 'do work' }],
-    parent: { session: { meta: { cwd: process.cwd() } } },
+    parent: { session: { header: { cwd: process.cwd() } } },
     signal: new AbortController().signal,
   })
   const result = await run.result

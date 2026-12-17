@@ -1,7 +1,7 @@
 # DSH ↔ Claude Code feature map
 
 How each DSH feature reaches Claude Code on a `claude-code` session, and how
-each Claude Code capability reaches DSH. Checked against DSH 0.2.x (latest,
+each Claude Code capability reaches DSH. Checked against DSH 0.3.x (latest,
 next, alpha) and Claude Agent SDK 0.3.x. "Direct" means the DSH feature drives
 Claude Code's own native equivalent.
 

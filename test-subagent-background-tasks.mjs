@@ -43,7 +43,7 @@ const result = (text) => ({ type: 'result', subtype: 'success', session_id: 's1'
 async function run(settings, messages) {
   const captured = []
   const provider = createClaudeCodeProvider({
-    cwd: process.cwd(), // bypass parent.session.meta.cwd lookup — not under test here
+    cwd: process.cwd(), // bypass parent.session.header.cwd lookup — not under test here
     queryImpl: mockQuery(messages, captured),
     ...settings,
   })
@@ -139,7 +139,7 @@ async function run(settings, messages) {
     { type: 'result', subtype: 'error_during_execution', session_id: 's1', result: 'boom' },
   ])
   assert.equal(outcome.stopReason, 'error', 'failures still surface as errors')
-  assert.equal(outcome.detail, 'boom')
+  assert.equal(outcome.diagnostic, 'boom')
   assert.ok(!text.includes('still running'), 'no background narration attached to a failed run')
 }
 

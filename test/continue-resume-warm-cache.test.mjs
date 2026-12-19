@@ -347,3 +347,39 @@ test('a turn off the resume chain (resumeChain:false or an internal purpose) nev
     assert.equal(titleDriver.getResumeSessions().has('s-title'), false)
   })
 })
+
+test('an AUTH failure does not turn a fresh session into a resume chain; the post-relogin retry starts fresh', async () => {
+  await withTempHome(async ({ resumeFile }) => {
+    const driver = await freshDriver()
+    const calls = []
+    const queryImpl = ({ options }) => {
+      calls.push(options)
+      return (async function* () {
+        yield { type: 'system', subtype: 'init', session_id: `claude-auth-${calls.length}` }
+        if (calls.length === 1) {
+          yield { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['Failed to authenticate: OAuth session expired'], session_id: 'claude-auth-1' }
+        } else {
+          yield { type: 'result', subtype: 'success', session_id: 'claude-auth-2', result: 'welcome back', usage: { output_tokens: 1 } }
+        }
+      })()
+    }
+    const loginLog = []
+    const handler = mount(driver, queryImpl, {
+      loginImpl: {
+        async start() { loginLog.push('start'); return { status: 'waiting', url: 'https://claude.com/cai/oauth/authorize', needsCode: true } },
+        async done() { loginLog.push('done'); return { status: 'success' } },
+        submit: () => ({ ok: true }),
+        cancel: () => {},
+        status: () => ({ status: 'idle' }),
+      },
+    })
+    const chunks = await runTurn(handler, { sessionId: 's-auth', messages: [user('hi')] })
+    assert.equal(calls.length, 2, 'original attempt + exactly one retry after relogin')
+    assert.deepEqual(loginLog, ['start', 'done'])
+    assert.equal(calls[0].resume, undefined)
+    assert.equal(calls[1].resume, undefined, 'the retry must not resume the auth-failed attempt session')
+    assert.equal(chunks.at(-1).reason.kind, 'stop')
+    assert.equal(persistedClaudeId(resumeFile, 's-auth'), 'claude-auth-2', 'only the successful retry establishes the chain')
+    assert.equal(driver.getResumeSessions().get('s-auth'), 'claude-auth-2')
+  })
+})

@@ -69,6 +69,20 @@ const richFable = await richAdapter.resolveModel('claude-code', 'fable')
 assert.deepEqual(richFable.context, { contextWindow: 200000 })
 assert.equal(richFable.defaultMaxTokens, 64000)
 
+// --- bare aliases always carry their 1M window, even without discovery
+// (dsh-compaction-basic throws TargetPressureConfigError when it is absent) ---
+{
+  const offline = createClaudeCodeAdapter(settings)
+  const haikuOffline = await offline.resolveModel('claude-code', 'haiku')
+  assert.equal(haikuOffline.context?.contextWindow, 1_000_000, 'plain alias without discovery keeps 1M')
+  const failing = createClaudeCodeAdapter(settings, async () => { throw new Error('offline') })
+  const haikuFailing = await failing.prepareCall('claude-code', 'haiku')
+  assert.equal(haikuFailing.model.context?.contextWindow, 1_000_000, 'failed discovery keeps 1M')
+  const bareDiscovered = createClaudeCodeAdapter(settings, async () => [{ value: 'haiku', displayName: 'Haiku 5.5' }])
+  const haikuBare = await bareDiscovered.resolveModel('claude-code', 'haiku')
+  assert.equal(haikuBare.context?.contextWindow, 1_000_000, 'discovered alias without resolvedModel keeps 1M')
+}
+
 // --- adapter: per-model effort overrides (③⑤ 2026-08-20) ---
 {
   const perModel = createClaudeCodeAdapter({

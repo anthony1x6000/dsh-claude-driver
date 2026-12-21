@@ -16,6 +16,7 @@ import {
 import {
   MAX_NATIVE_GOAL_CHARS,
   createNativeGoalChangeHandler,
+  hasDirectHumanPrompt,
   hasGoalRoundPrompt,
   isMirroringNativeGoal,
   mirrorNativeGoal,
@@ -24,6 +25,7 @@ import {
 } from '../lib/native-mapping.js'
 
 const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
+const humanPrompt = (text) => ({ ...user(text), source: { kind: 'user' } })
 const schema = (name) => ({ name, description: name, parameters: { type: 'object', properties: {} } })
 const goalRound = (source = {}) => ({
   role: 'user',
@@ -210,6 +212,48 @@ test('hasGoalRoundPrompt only recognizes a trailing positive round', () => {
   assert.equal(hasGoalRoundPrompt({ messages: [goalRound(), user('next')] }), false)
   assert.equal(hasGoalRoundPrompt({ messages: [goalRound({ round: 0 })] }), false)
   assert.equal(hasGoalRoundPrompt({ messages: [assistant('done')] }), false)
+})
+
+test('hasDirectHumanPrompt recognizes a trailing human message only', () => {
+  assert.equal(hasDirectHumanPrompt({ messages: [humanPrompt('Set a goal')] }), true)
+  assert.equal(hasDirectHumanPrompt({ messages: [goalRound()] }), false)
+  assert.equal(hasDirectHumanPrompt({ messages: [humanPrompt('Set a goal'), assistant('ok')] }), false)
+  assert.equal(hasDirectHumanPrompt({ messages: [user('no source')] }), false)
+})
+
+test('a direct human turn bridges the DSH goal tools so "set a goal" can create one', async () => {
+  const agent = makeAgent('dsh-goal-human')
+  const goals = goalService(undefined)
+  const ctx = ctxFor(agent, {
+    goals: goals.service,
+    tools: { execute: async () => ({ results: [], additionalContexts: [], concluded: false }) },
+  })
+  const options = {
+    provider: 'claude-code',
+    model: 'sonnet',
+    sessionId: agent.session.id,
+    messages: [humanPrompt('Set a goal in this session as well')],
+    tools: [schema('create_goal'), schema('get_goal'), schema('update_goal')],
+  }
+  const { captured } = await runTurn(ctx, options, { bridgeTools: 'plugins' })
+  assert.equal(captured.length, 1)
+  assert.ok(captured[0].options.mcpServers?.['dsh-tools'], 'the human turn bridges create_goal so Claude can call it')
+  assert.ok(!String(captured[0].prompt).startsWith('/goal'), 'no native /goal control is sent on a bridged human turn')
+})
+
+test('a direct human turn with no goal tools offered stays unbridged', async () => {
+  const agent = makeAgent('dsh-plain-human')
+  const ctx = ctxFor(agent, { goals: goalService(undefined).service })
+  const options = {
+    provider: 'claude-code',
+    model: 'sonnet',
+    sessionId: agent.session.id,
+    messages: [humanPrompt('hello')],
+    tools: [],
+  }
+  const { captured } = await runTurn(ctx, options, { bridgeTools: 'plugins' })
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].options.mcpServers?.['dsh-tools'], undefined)
 })
 
 test('a convertibility probe does not disarm the DSH goal', () => {

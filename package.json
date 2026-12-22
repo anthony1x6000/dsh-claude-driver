@@ -25,7 +25,9 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   },
   "repository": {
@@ -40,9 +42,9 @@
     "llm-provider"
   ],
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.233",
-    "zod": "^4.0.0",
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.354",
+    "@deepseek-ai/schemastery": "~3.19.0",
+    "zod": "^4.0.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",

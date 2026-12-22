@@ -249,6 +249,10 @@ test('a resumed chain keeps the model its alias first resolved to', async () => 
   driver.endClaudeSession(sessionId)
 })
 
+test('no configured model and no pin leaves the choice to Claude', () => {
+  assert.equal(driver.resolveModelEffort({ sessionId: 'dsh-unknown' }, {}).model, undefined)
+})
+
 test('a pinned model the API no longer knows is dropped', async () => {
   const sessionId = 'dsh-pin-gone'
   const { ctx } = makeCtx({ sessionId })

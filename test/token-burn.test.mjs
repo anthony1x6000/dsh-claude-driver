@@ -225,6 +225,17 @@ test('deferBridgedTools is on by default and selects tools by name or prefix pat
   assert.equal(driver.isDeferredBridgeTool('notion_search', settings), false)
 })
 
+test('a deferred bridged tool turns on Claude\'s ToolSearch in the CLI env', () => {
+  const { ctx } = makeCtx()
+  const options = { provider: 'claude-code', model: 'sonnet', messages: [user('hi')], tools: TOOLS }
+  const controller = new AbortController()
+  const bridgeWith = (settings) => driver.buildToolBridge(ctx, options, { bridgeTools: 'plugins', ...settings }, controller)
+  const sdkFor = (settings) => driver.buildSdkOptions(ctx, options, { bridgeTools: 'plugins', ...settings }, { controller, model: 'sonnet', bridge: bridgeWith(settings) })
+  assert.equal(sdkFor({}).env.ENABLE_TOOL_SEARCH, 'true')
+  assert.equal(sdkFor({ deferBridgedTools: ['cu_*'] }).env.ENABLE_TOOL_SEARCH, 'true')
+  assert.equal(sdkFor({ deferBridgedTools: false }).env.ENABLE_TOOL_SEARCH, process.env.ENABLE_TOOL_SEARCH)
+})
+
 // ---- model pin --------------------------------------------------------------
 
 test('a resumed chain keeps the model its alias first resolved to', async () => {

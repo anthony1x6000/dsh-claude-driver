@@ -130,7 +130,7 @@ test('e2e: a DSH plugin tool is bridged, executed in DSH, and its result reaches
     },
   }
   const tools = [{ name: 'fake_plugin_tool', description: 'Echo.', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }]
-  const chunks = await withTimeout(mount({ nativeToolCards: false }, ctxExtra).run({ tools, messages: [user('use the tool')] }), 90000, 'tool bridge turn')
+  const chunks = await withTimeout(mount({ nativeToolCards: false, deferBridgedTools: false }, ctxExtra).run({ tools, messages: [user('use the tool')] }), 90000, 'tool bridge turn')
   assert.equal(executed.length, 1, 'DSH tools.execute ran')
   assert.deepEqual(JSON.parse(executed[0].arguments), { text: 'hello' })
   assert.match(textOf(chunks), /bridge-ok:echo:hello/)

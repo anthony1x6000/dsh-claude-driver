@@ -506,6 +506,16 @@ test('pause schedules an idle native clear instead of racing the goal driver can
   assert.equal(harness.schedules[0].prompt, '/goal clear')
 })
 
+test('a goal created in DSH is forwarded to Claude as a native /goal and not left armed for a round that never comes', () => {
+  const harness = handlerHarness({ push: false })
+  harness.handler({
+    agent: harness.agent,
+    change: { operation: 'create', ref: { id: 'goal-2', revision: 1 }, goal: activeGoal({ id: 'goal-2', objective: 'new work', activation: 'armed' }) },
+  })
+  assert.deepEqual(harness.schedules.map((entry) => entry.prompt), ['/goal new work'], 'the objective reaches Claude now, not on some later turn')
+  assert.deepEqual(harness.goals.calls, [['disarm']], 'the DSH goal is disarmed so no local round duplicates the native loop')
+})
+
 test('a newer goal change makes an older scheduled control stale', () => {
   const harness = handlerHarness({ push: false })
   harness.handler({ agent: harness.agent, change: { operation: 'clear', ref: { id: 'goal-1', revision: 2 } } })

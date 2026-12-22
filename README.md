@@ -59,7 +59,7 @@ A claude-code turn pays for three layers: Claude Code's own preset, the DSH syst
 
 `bridgeTools: 'plugins'` bridges every tool outside `DSH_CORE_TOOLS`; `coreTools` replaces that list and `bridgeToolNames` forces individual names through. By default no DSH core tool is forced through, and Claude Code's built-ins remain the only core toolset. `builtinToolCards` mirrors each built-in call and result 1:1 onto the matching DSH card (`bash`, `read`, `edit`, …), so the GUI and approval flow are unchanged. The two native control surfaces that need a host UI are mapped in code, the way T3 Code does it: `AskUserQuestion` is answered through DSH's question service and its labels are returned as `updatedInput.answers`; goals are shared both ways. A DSH `/goal` runs Claude's own `/goal` (a goal round that is the whole prompt or resumed tail is replaced by exactly one `/goal <condition>` line), SDK `active_goal` frames keep the DSH goal row in sync, and DSH `/goal edit`, `/goal clear`, `/goal pause`, and `/goal resume` become native controls. The normal native path bridges no goal tool schemas. A goal round that cannot be replaced (for example a fresh Claude chain whose prompt also carries earlier DSH history) bridges the DSH goal tools for that one turn so the local round still works. When the DSH goal tools are bridged (`bridgeToolNames`, or a non-`plugins` bridge), both directions are off and DSH owns the goal row. See `mapNativeAskUserQuestion` and `mapNativeGoals`.
 
-Measured on a 65-tool web session: the bridged schemas are 63 KB ≈ 15.7k tokens per turn, of which ≈ 6.6k are the DSH twins of built-ins (`bash`, `read`, `edit`, `glob`, `grep`, `web_*`, `job_*`, `schedule_*`, …). Plugin tools (cu ≈ 4.4k, blender ≈ 2.7k, notion ≈ 0.9k) still cross the bridge. Core tools that stay unbridged — `skill`, `present`, `schedule_*`, `subagent`, `job_*`, the goal tools — stay out of Claude's schema; name them in `bridgeToolNames` only when you deliberately want the DSH tools instead of the native mapping. Bridging a goal tool also turns native goal mapping off.
+Measured on a 65-tool web session: the bridged schemas are 63 KB ≈ 15.7k tokens per turn, of which ≈ 6.6k are the DSH twins of built-ins (`bash`, `read`, `edit`, `glob`, `grep`, `web_*`, `job_*`, `schedule_*`, …). Plugin tools (cu ≈ 4.4k, blender ≈ 2.7k, notion ≈ 0.9k) still cross the bridge. Core tools that stay unbridged — `skill`, `present`, `schedule_*`, `subagent`, `job_*`, … — stay out of Claude's schema; name them in `bridgeToolNames` only when you deliberately want the DSH tools instead of the native mapping. The three goal tools are the exception: with native goal mapping their schemas are present on every turn, so the tool set (the start of the cached prefix) never changes, but `create_goal`/`update_goal` only run on turns you typed yourself or on goal rounds Claude's `/goal` cannot take. Naming `create_goal` or `update_goal` in `bridgeToolNames` hands goals to DSH and turns native goal mapping off.
 
 Built-ins execute inside Claude Code: `approveBuiltinTools` can route them through DSH approval, but DSH's filesystem sandbox applies only to bridged calls.
 
@@ -123,6 +123,7 @@ strictMcpConfig: true
 ```
 
 - **Keep the tool block stable (`disallowedTools`).** Each DSH turn starts a fresh CLI process, so whether the `claude-artifacts` connector has registered can differ between turns; the block alternates between Claude's built-in `Artifact` tool (which itself switches between long and short descriptions) and the `mcp__claude-artifacts__*` tools. On Claude CLI 2.1.348, denying `Artifact` withholds the built-in tool and stops the `claude-artifacts` connection from appearing, so that toggle disappears. The full 25-name list above is the D3 surface: remaining native tools are Task/Agent, ListAgents, SendMessage, TaskStop and ToolSearch, plus bridged DSH tools. `ToolSearch` is deliberately kept — removing it inflates prompt tokens by materializing deferred tools. The deny list also covers Claude's own subagents: a probe confirmed `disallowedTools` propagates into `Agent`/`Task` subagents, where denied built-ins stay absent and explicit MCP tools still reach them.
+- **Defer rarely used plugin tools (`deferBridgedTools`).** Every bridged schema is re-read on every request. A deferred tool costs only its name until Claude loads it with ToolSearch, so keep `ToolSearch` allowed. Takes `true` or names / `prefix*` patterns, for example `['cu_*', 'blender_*', 'mcp__Roblox_Studio__*']`. To drop a tool completely, list it in `coreTools`, which replaces the default core list, so copy that list first.
 - **Skip discovery for a curated list.** With a fixed `models` allowlist, `autoDiscoverModels: false` skips the periodic discovery CLI process; discovery itself is control-only (no user turn, no session file).
 - **Use `strictMcpConfig: true` for determinism, not a token cut.** It removes `claude.ai`/dynamic MCP connectors while keeping the explicitly passed `dsh-tools` bridge, and is forwarded to the SDK on both the main route and the `claude-code` subagent. It does not replace the Artifact deny. Its measured token effect is negligible: 6,358 → 6,348 and 19,273 → 19,272 prompt tokens in the probes.
 - **Keep the prompt and bridge defaults.** `systemPromptMode: 'full'` keeps DSH's operational prompt and `bridgeTools: true` keeps DSH's sandbox and approval on bridged tool calls; `bridgeTools: 'plugins'`, `'none'` and `'user'` are further levers whose tradeoffs are described above, not part of the minimal example.
@@ -371,9 +372,9 @@ Claude Code 的原生工具默认全部保留。需要宿主界面的两类原�
     会话执行一次独立 `/goal clear`；`/goal pause` 等 DSH 取消当前 turn 后同样清除
     原生 goal，但 DSH goal 保持 paused，`/goal resume` 再启动。
   - 若 goal round 无法替换成单条原生命令（例如一个新 Claude 链的提示里还带着更早
-    的 DSH 历史），本轮退回本地 DSH goal round，并且只为这一轮临时桥接
-    `create_goal`/`get_goal`/`update_goal`，让本地 goal 仍可读、可完成；正常原生
-    路径不会桥接 goal 工具，也不会有额外的 goal 工具 schema token。
+    的 DSH 历史），本轮退回本地 DSH goal round，并且只在这一轮放行
+    `create_goal`/`update_goal`，让本地 goal 仍可完成；其他轮次这三个工具的 schema
+    仍然下发（保持工具集与缓存前缀不变），但调用会被拒绝。
   - 一旦 `create_goal`/`update_goal` 被部署主动桥接（`bridgeToolNames`，或
     `bridgeTools` 不是 `'plugins'`），原生 goal 双向映射自动关闭，DSH goal 工具
     重新成为唯一所有者。
@@ -704,6 +705,7 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `toolNarrationChannel` | `'reasoning'` | 工具旁白放思考块（默认）还是正文（`'text'`，0.5.0 行为） |
 | `nativeToolCards` | `true` | 桥接工具原生卡片 |
 | `bridgeTools` | `true` | DSH 工具桥接：`true` 全桥，`'plugins'` 只桥接 `DSH_CORE_TOOLS` 之外的插件工具（Claude 内置工具就是核心工具集，DSH 同名工具不再重复下发），`false` 全关 |
+| `deferBridgedTools` | _(unset)_ | 按需加载的桥接工具：`true` 或名字 / `前缀*` 列表；其 schema 不再随每次请求下发，由 Claude 的 ToolSearch 按需取用 |
 | `coreTools` | _(unset)_ | `bridgeTools:'plugins'` 时用于覆盖内置的 DSH 核心工具名集合 |
 | `bridgeToolNames` | `[]` | 即使属于 DSH 核心工具也强制桥接的名字。默认不强制：`AskUserQuestion` 与原生 goal 由驱动在代码里映射，不再用同名 DSH 工具替代 |
 | `mapNativeAskUserQuestion` | `true` | 拦截 Claude 原生 `AskUserQuestion`，经 DSH 的 `userQuestions` 服务弹出问题卡片，并把选择/自定义文本回填为 `updatedInput.answers`。宿主没有该服务时退回旧行为（需要时桥接 DSH `ask_user_question`，否则不提供原生提问工具） |

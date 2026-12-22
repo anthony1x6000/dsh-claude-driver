@@ -104,3 +104,30 @@ test('e2e: ending the Claude session after a native compaction starts a fresh on
   assert.notEqual(second, first, 'it is a different Claude session, not the ended one')
   getResumeSessions().delete(sessionId)
 })
+
+test('e2e: /compact shares the live turn\'s cache prefix: same model, tools and system prompt', opts, async () => {
+  const sessionId = 'dsh-e2e-compact-prefix'
+  const agent = { id: sessionId }
+  const toolCtx = { ...ctx, get: (name) => (name === 'agents' ? { currentInitiator: () => agent } : name === 'tools' ? { execute: async () => assert.fail('no tool may run') } : undefined) }
+  const tools = ['create_goal', 'update_goal', 'notion_search'].map((name) => ({ name, description: `the ${name} tool`, parameters: { type: 'object', properties: { q: { type: 'string' } } } }))
+  const system = { role: 'system', content: [{ type: 'text', text: 'DSH house rules.' }] }
+  const call = async (options) => {
+    const from = mock.requests.length
+    for await (const _ of streamClaudeChunks(toolCtx, { provider: 'claude-code', model: 'sonnet', sessionId, tools, ...options }, { ...settings, bridgeTools: 'plugins', nativeToolCards: false })) void _
+    return mock.requests.slice(from)
+  }
+  const turn1 = [system, user('Remember the codeword PELICAN-42. Reply only: ok')]
+  const live = (await call({ messages: turn1 })).filter((body) => body.tools?.length).at(-1)
+  const history = [...turn1, { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }]
+  const compact = (await call({ purpose: 'compaction', messages: [...history, user('Summarize the conversation.')] }))
+    .find((body) => /Respond with TEXT ONLY/.test(JSON.stringify(body.messages)))
+  // The cache breakpoint may move between requests; the cached content may not.
+  const content = (value) => JSON.parse(JSON.stringify(value, (key, inner) => (key === 'cache_control' ? undefined : inner)))
+  assert.ok(live && compact, 'both requests were captured')
+  assert.equal(compact.model, live.model)
+  assert.deepEqual(compact.tools.map((tool) => tool.name), live.tools.map((tool) => tool.name))
+  assert.deepEqual(content(compact.tools), content(live.tools))
+  assert.deepEqual(content(compact.system).slice(1), content(live.system).slice(1), 'block 0 is the CLI billing header, outside the cached prefix')
+  assert.deepEqual(compact.thinking, live.thinking)
+  getResumeSessions().delete(sessionId)
+})

@@ -162,26 +162,38 @@ for (const purpose of ['session-title', 'compaction']) {
   })
 }
 
-for (const purpose of ['session-title', 'compaction']) {
-  test(`an internal "${purpose}" call gets no tools at all: no DSH bridge, no Claude built-ins`, async () => {
-    let seen
-    const queryImpl = ({ options }) => { seen = options; return (async function* () { for (const e of done) yield e })() }
-    const agent = { id: 'a', session: mockSession() }
-    const ctx = { logger: { info() {}, warn() {} }, get: (n) => (n === 'tools' ? { execute: async () => ({ content: [] }) } : n === 'agents' ? { currentInitiator: () => agent } : undefined) }
-    const tools = [{ name: 'bash', description: 'b', parameters: { type: 'object', properties: {} } }]
-    // A compaction call is native-only: it needs an established Claude session
-    // to /compact; without one it fails closed and never reaches the CLI.
-    if (purpose === 'compaction') getResumeSessions().set('dsh-y', 'c-internal')
-    try {
-      for await (const _ of streamClaudeChunks(ctx, { ...opts, tools, purpose, sessionId: 'dsh-y' }, { resumeChain: false, queryImpl, nativeCompaction: false })) void _
-    } finally {
-      if (purpose === 'compaction') getResumeSessions().delete('dsh-y')
-    }
-    assert.equal(seen.mcpServers, undefined, 'no DSH tool bridge')
-    assert.deepEqual(seen.tools, [], 'no Claude built-in tools')
-    assert.equal(seen.canUseTool, undefined)
-  })
+async function internalCall(purpose) {
+  let seen
+  const queryImpl = ({ options }) => { seen = options; return (async function* () { for (const e of done) yield e })() }
+  const agent = { id: 'a', session: mockSession() }
+  const executed = []
+  const ctx = { logger: { info() {}, warn() {} }, get: (n) => (n === 'tools' ? { execute: async (batch) => { executed.push(batch) } } : n === 'agents' ? { currentInitiator: () => agent } : undefined) }
+  const tools = [{ name: 'bash', description: 'b', parameters: { type: 'object', properties: {} } }]
+  // A compaction call needs an established Claude session to /compact.
+  if (purpose === 'compaction') getResumeSessions().set('dsh-y', 'c-internal')
+  try {
+    for await (const _ of streamClaudeChunks(ctx, { ...opts, tools, purpose, sessionId: 'dsh-y' }, { resumeChain: false, queryImpl, nativeCompaction: false })) void _
+  } finally {
+    if (purpose === 'compaction') getResumeSessions().delete('dsh-y')
+  }
+  return { seen, executed }
 }
+
+test('an internal "session-title" call gets no tools at all: no DSH bridge, no Claude built-ins', async () => {
+  const { seen } = await internalCall('session-title')
+  assert.equal(seen.mcpServers, undefined, 'no DSH tool bridge')
+  assert.deepEqual(seen.tools, [], 'no Claude built-in tools')
+  assert.equal(seen.canUseTool, undefined)
+})
+
+test('an internal "compaction" call offers the live tools for the cache, but none can run', async () => {
+  const { seen, executed } = await internalCall('compaction')
+  const outcome = await seen.mcpServers['dsh-tools'].instance._registeredTools.bash.handler({}, {})
+  assert.equal(outcome.isError, true)
+  assert.deepEqual(executed, [])
+  const denied = await seen.hooks.PreToolUse[0].hooks[0]({ tool_name: 'Bash' })
+  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny')
+})
 
 test('a normal user turn keeps its tools', async () => {
   let seen

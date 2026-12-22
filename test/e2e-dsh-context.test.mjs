@@ -64,3 +64,15 @@ test('e2e: Claude\'s duplicates of DSH features are absent from the real tool li
   assert.ok(names.includes('mcp__dsh-tools__read_image'), 'DSH read_image is bridged: its image crosses as image content')
   assert.ok(names.includes('Read'), 'Claude\'s own Read stays as a second image path')
 })
+
+test('e2e: a deferred bridged tool leaves its schema out of the request; the others stay', opts, async () => {
+  const agent = { id: 'a' }
+  const toolCtx = { logger: { info() {}, warn() {} }, get: (n) => (n === 'tools' ? { execute: async () => ({ content: [] }) } : n === 'agents' ? { currentInitiator: () => agent } : undefined) }
+  const tools = ['cu_mouse', 'notion_search'].map((name) => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
+  setEnv({ ENABLE_TOOL_SEARCH: 'true' })
+  for await (const _ of streamClaudeChunks(toolCtx, { provider: 'claude-code', model: 'sonnet', messages: [user('hi')], tools }, { resumeChain: false, cwd: tmpdir(), model: 'sonnet', nativeToolCards: false, deferBridgedTools: ['cu_*'] })) void _
+  const sent = mainRequests().at(-1).tools.filter((t) => t.defer_loading !== true).map((t) => t.name)
+  assert.ok(sent.includes('mcp__dsh-tools__notion_search'))
+  assert.ok(!sent.includes('mcp__dsh-tools__cu_mouse'))
+  assert.ok(sent.includes('ToolSearch'), 'the deferred tool stays reachable')
+})

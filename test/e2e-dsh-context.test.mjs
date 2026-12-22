@@ -76,3 +76,15 @@ test('e2e: a deferred bridged tool leaves its schema out of the request; the oth
   assert.ok(!sent.includes('mcp__dsh-tools__cu_mouse'))
   assert.ok(sent.includes('ToolSearch'), 'the deferred tool stays reachable')
 })
+
+test('e2e: every bridged tool is deferred when deferBridgedTools is left at its default', opts, async () => {
+  const agent = { id: 'a' }
+  const toolCtx = { logger: { info() {}, warn() {} }, get: (n) => (n === 'tools' ? { execute: async () => ({ content: [] }) } : n === 'agents' ? { currentInitiator: () => agent } : undefined) }
+  const tools = ['cu_mouse', 'notion_search'].map((name) => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
+  setEnv({ ENABLE_TOOL_SEARCH: 'true' })
+  for await (const _ of streamClaudeChunks(toolCtx, { provider: 'claude-code', model: 'sonnet', messages: [user('hi')], tools }, { resumeChain: false, cwd: tmpdir(), model: 'sonnet', nativeToolCards: false })) void _
+  const sent = mainRequests().at(-1).tools.filter((t) => t.defer_loading !== true).map((t) => t.name)
+  assert.ok(!sent.includes('mcp__dsh-tools__cu_mouse'))
+  assert.ok(!sent.includes('mcp__dsh-tools__notion_search'))
+  assert.ok(sent.includes('ToolSearch'), 'the deferred tools stay reachable')
+})

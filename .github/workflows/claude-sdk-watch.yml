@@ -1,0 +1,66 @@
+name: claude-sdk-watch
+
+# Keeps the driver on the newest @anthropic-ai/claude-agent-sdk. The SDK ships
+# the Claude CLI as its platform binary, so its version is the model catalog's
+# version: a new release (for example Opus 5.6) appears in the picker only once
+# the SDK that knows it is installed. This job asks the npm registry only; it
+# never starts a Claude process or a model turn. When the lockfile is behind, it
+# installs the new SDK, runs the suite, and merges the bump if the suite passes.
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PKG: '@anthropic-ai/claude-agent-sdk'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Compare the lockfile with the registry
+        id: versions
+        run: |
+          LATEST=$(npm view "$PKG" version)
+          CURRENT=$(node -p "require('./package-lock.json').packages['node_modules/$PKG'].version")
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
+          if [ "$LATEST" = "$CURRENT" ]; then
+            echo "bump=false" >> "$GITHUB_OUTPUT"
+            echo "SDK $CURRENT is already the newest release."
+          else
+            echo "bump=true" >> "$GITHUB_OUTPUT"
+            echo "SDK $CURRENT -> $LATEST"
+          fi
+      - name: Install the newer SDK
+        if: steps.versions.outputs.bump == 'true'
+        run: npm install "$PKG@${{ steps.versions.outputs.latest }}" --no-audit --no-fund
+      - name: Run the suite against the newer SDK
+        if: steps.versions.outputs.bump == 'true'
+        run: npm test
+      - name: Open the bump PR and merge it once the suite passed
+        if: steps.versions.outputs.bump == 'true'
+        run: |
+          V=${{ steps.versions.outputs.latest }}
+          BRANCH="sdk-bump-$V"
+          git config user.name "dsh-claude-driver bot"
+          git config user.email "33004321+anthony1x6000@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add package.json package-lock.json
+          git commit -m "chore: bump $PKG to $V
+
+          Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>"
+          git push origin "$BRANCH"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "chore: bump $PKG to $V" \
+            --body "Automated bump of $PKG from ${{ steps.versions.outputs.current }} to $V. The suite passed against it in this run."
+          gh pr merge "$BRANCH" --repo "$GITHUB_REPOSITORY" --merge --delete-branch

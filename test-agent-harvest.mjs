@@ -172,6 +172,20 @@ function transcript(agentId, { prompt, texts }) {
   assert.equal(readRunsAtRisk(opts).length, 1, 'and its marker survives for a later sweep')
 }
 
+// --- a run's recovery is narrated only into the DSH session that owns it -----
+{
+  const fs = memfs({
+    [transcriptPath(SESSION, 'a1')]: transcript('a1', { prompt: 'p', texts: ['other thread work'] }),
+  })
+  const opts = { fs, stateDir: STATE_DIR, claudeHome: CLAUDE_HOME }
+  markRunAtRisk({ sessionId: SESSION, dshSessionId: 'dsh-other', markedAt: new Date().toISOString() }, opts)
+  const elsewhere = harvestOrphanedRuns({ ...opts, dshSessionId: 'dsh-mine' })
+  assert.equal(elsewhere.note, '', 'another thread’s recovery is not narrated here')
+  assert.equal(readRunsAtRisk(opts).length, 1, 'and its marker is left for its own session')
+  const owner = harvestOrphanedRuns({ ...opts, dshSessionId: 'dsh-other' })
+  assert.equal(owner.recovered.length, 1, 'the owning session still recovers its run')
+}
+
 // --- a marker with no surviving transcript is retired, not retried forever ----
 {
   const fs = memfs()

@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { query } from '@anthropic-ai/claude-agent-sdk'
 import { apply } from '../lib/index.js'
 import { startMockAnthropic } from './support/mock-anthropic.mjs'
 
@@ -75,7 +76,13 @@ const waitFor = async (cond, ms, label) => { const end = Date.now() + ms; while 
 
 test('e2e: a Claude background task is mirrored as a DSH job and settles with its output', e2e, async () => {
   const jobs = fakeJobs()
-  const chunks = await mount(jobs)('echo bg-output-marker; sleep 1')
+  const seen = []
+  const queryImpl = (args) => {
+    const live = query(args)
+    const recorded = (async function* () { for await (const msg of live) { seen.push(msg); yield msg } })()
+    return Object.assign(recorded, { stopTask: (id) => live.stopTask(id) })
+  }
+  const chunks = await mount(jobs, { queryImpl })('echo bg-output-marker; sleep 1')
   assert.equal(chunks.at(-1).reason.kind, 'stop')
   assert.equal(jobs.records.length, 1, 'exactly one DSH job for the one background task')
   const [rec] = jobs.records
@@ -86,6 +93,10 @@ test('e2e: a Claude background task is mirrored as a DSH job and settles with it
   assert.equal(outcome.status, 'completed')
   assert.match(rec.appended.join(''), /bg-output-marker/, 'the task output reached the job ring')
   assert.match(textOf(chunks), /started it\n\nfollow-up saw the outcome/, 'Claude\'s own follow-up turn is part of the answer')
+  // The driver waits only briefly for a follow-up, so the CLI must announce it before the model answers.
+  const afterNotice = seen.slice(seen.findIndex((msg) => msg.subtype === 'task_notification'))
+  const announced = afterNotice.findIndex((msg) => msg.subtype === 'init')
+  assert.ok(announced > 0 && announced < afterNotice.findIndex((msg) => msg.type === 'stream_event'), 'init precedes the first token')
 })
 
 test('e2e: killing the DSH job stops the real background process', e2e, async () => {

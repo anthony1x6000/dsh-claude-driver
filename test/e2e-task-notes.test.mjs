@@ -21,6 +21,7 @@ let scenario
 before(async () => {
   mock = await startMockAnthropic((body) => {
     if (!body.tools?.length) return [{ text: 'title' }]
+    if (JSON.stringify(body.messages).includes('<task-notification>')) return [{ text: 'It passed.' }]
     if (JSON.stringify(body.messages).includes('tool_result')) return [{ text: 'Done.' }]
     return [{ tool_use: { id: 'toolu_e2e', name: 'Bash', input: scenario } }]
   })
@@ -68,7 +69,7 @@ test('e2e: a background task outlives the OLD hold deadline and is awaited to co
   assert.match(all, /background tasks finished:.*Long job.*completed/i)
   assert.ok(!/exceeded|still running/i.test(all), all)
   assert.ok(!/background tasks failed/i.test(all))
-  assert.equal(text.trim(), 'Done.', 'the model prose stays clean')
+  assert.equal(text.trim(), 'Done.\n\nIt passed.', 'only Claude\'s own words, including its follow-up on the task')
 })
 
 test('e2e: interrupting the turn ends the task and says so; it does not claim it is still running', opts, async () => {

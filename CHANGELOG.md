@@ -5,7 +5,7 @@
 ## Unreleased
 
 ### Added
-- **`deferBridgedTools`** (off by default): `true`, or a list of bridged tool names / `prefix*` patterns whose schemas Claude loads on demand through its ToolSearch instead of re-reading them on every request.
+- **`deferBridgedTools`** (on by default): bridged tool schemas stay out of the request until Claude loads them with its ToolSearch, instead of being re-read on every request. Set `false` or `[]` to send every schema eagerly, or list names / `prefix*` patterns to defer only those.
 
 ### Fixed
 Measured on `session-f8f0ceb8` (2026-12, about 1,000 requests); pinned by `test/token-burn.test.mjs` and the real-CLI e2e tests.

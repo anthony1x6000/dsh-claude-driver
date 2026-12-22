@@ -211,16 +211,29 @@ test('a session-title call still gets no tools at all', () => {
   assert.deepEqual(options.tools, [])
 })
 
-// ---- optional deferral of bridged tools -------------------------------------
+// ---- deferral of bridged tools ----------------------------------------------
 
-test('deferBridgedTools selects tools by name or prefix pattern, and is off by default', () => {
-  assert.equal(driver.isDeferredBridgeTool('cu_mouse', {}), false)
+test('deferBridgedTools is on by default and selects tools by name or prefix pattern', () => {
+  assert.equal(driver.isDeferredBridgeTool('cu_mouse', {}), true)
   assert.equal(driver.isDeferredBridgeTool('cu_mouse', { deferBridgedTools: true }), true)
+  assert.equal(driver.isDeferredBridgeTool('cu_mouse', { deferBridgedTools: false }), false)
+  assert.equal(driver.isDeferredBridgeTool('cu_mouse', { deferBridgedTools: [] }), false)
   const settings = { deferBridgedTools: ['cu_*', 'blender_render'] }
   assert.equal(driver.isDeferredBridgeTool('cu_mouse', settings), true)
   assert.equal(driver.isDeferredBridgeTool('blender_render', settings), true)
   assert.equal(driver.isDeferredBridgeTool('blender_render_frames', settings), false)
   assert.equal(driver.isDeferredBridgeTool('notion_search', settings), false)
+})
+
+test('a deferred bridged tool turns on Claude\'s ToolSearch in the CLI env', () => {
+  const { ctx } = makeCtx()
+  const options = { provider: 'claude-code', model: 'sonnet', messages: [user('hi')], tools: TOOLS }
+  const controller = new AbortController()
+  const bridgeWith = (settings) => driver.buildToolBridge(ctx, options, { bridgeTools: 'plugins', ...settings }, controller)
+  const sdkFor = (settings) => driver.buildSdkOptions(ctx, options, { bridgeTools: 'plugins', ...settings }, { controller, model: 'sonnet', bridge: bridgeWith(settings) })
+  assert.equal(sdkFor({}).env.ENABLE_TOOL_SEARCH, 'true')
+  assert.equal(sdkFor({ deferBridgedTools: ['cu_*'] }).env.ENABLE_TOOL_SEARCH, 'true')
+  assert.equal(sdkFor({ deferBridgedTools: false }).env.ENABLE_TOOL_SEARCH, process.env.ENABLE_TOOL_SEARCH)
 })
 
 // ---- model pin --------------------------------------------------------------

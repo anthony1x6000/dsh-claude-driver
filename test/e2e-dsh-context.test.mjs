@@ -55,7 +55,7 @@ test('e2e: Claude\'s duplicates of DSH features are absent from the real tool li
   const toolCtx = { logger: { info() {}, warn() {} }, get: (n) => (n === 'tools' ? { execute: async () => ({ content: [] }) } : n === 'agents' ? { currentInitiator: () => agent } : undefined) }
   const schema = (name) => ({ name, description: name, parameters: { type: 'object', properties: {} } })
   const tools = ['exit_plan_mode', 'web_search', 'web_fetch', 'todo_write', 'schedule_create', 'read_image', 'bash'].map(schema)
-  for await (const _ of streamClaudeChunks(toolCtx, { provider: 'claude-code', model: 'sonnet', messages: [user('hi')], tools }, { resumeChain: false, cwd: tmpdir(), model: 'sonnet', nativeToolCards: false })) void _
+  for await (const _ of streamClaudeChunks(toolCtx, { provider: 'claude-code', model: 'sonnet', messages: [user('hi')], tools }, { resumeChain: false, cwd: tmpdir(), model: 'sonnet', nativeToolCards: false, deferBridgedTools: false })) void _
   const names = mainRequests().at(-1).tools.map((t) => t.name)
   for (const builtin of ['EnterPlanMode', 'ExitPlanMode', 'WebSearch', 'WebFetch', 'TodoWrite', 'CronCreate']) assert.ok(!names.includes(builtin), `${builtin} withheld`)
   assert.ok(names.includes('mcp__dsh-tools__exit_plan_mode'))
@@ -75,4 +75,16 @@ test('e2e: a deferred bridged tool leaves its schema out of the request; the oth
   assert.ok(sent.includes('mcp__dsh-tools__notion_search'))
   assert.ok(!sent.includes('mcp__dsh-tools__cu_mouse'))
   assert.ok(sent.includes('ToolSearch'), 'the deferred tool stays reachable')
+})
+
+test('e2e: every bridged tool is deferred when deferBridgedTools is left at its default', opts, async () => {
+  const agent = { id: 'a' }
+  const toolCtx = { logger: { info() {}, warn() {} }, get: (n) => (n === 'tools' ? { execute: async () => ({ content: [] }) } : n === 'agents' ? { currentInitiator: () => agent } : undefined) }
+  const tools = ['cu_mouse', 'notion_search'].map((name) => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
+  setEnv({ ENABLE_TOOL_SEARCH: 'true' })
+  for await (const _ of streamClaudeChunks(toolCtx, { provider: 'claude-code', model: 'sonnet', messages: [user('hi')], tools }, { resumeChain: false, cwd: tmpdir(), model: 'sonnet', nativeToolCards: false })) void _
+  const sent = mainRequests().at(-1).tools.filter((t) => t.defer_loading !== true).map((t) => t.name)
+  assert.ok(!sent.includes('mcp__dsh-tools__cu_mouse'))
+  assert.ok(!sent.includes('mcp__dsh-tools__notion_search'))
+  assert.ok(sent.includes('ToolSearch'), 'the deferred tools stay reachable')
 })

@@ -25,6 +25,8 @@ before(async () => {
   mock = await startMockAnthropic((body) => {
     if (!body.tools?.length) return [{ text: 'title' }]
     const convo = JSON.stringify(body.messages ?? [])
+    if (convo.includes('PLAIN QUESTION')) return [{ text: 'plain answer' }]
+    if (convo.includes('<task-notification>')) return [{ text: 'follow-up saw the outcome' }]
     if (convo.includes('tool_result')) return [{ text: 'started it' }]
     const command = /RUN<<(.+?)>>/.exec(convo)?.[1]
     return [{ tool_use: { id: 'toolu_bg1', name: 'Bash', input: { command, description: 'background work', run_in_background: true } } }]
@@ -52,7 +54,7 @@ function fakeJobs() {
   }
 }
 
-function mount(jobs) {
+function mount(jobs, config = {}) {
   const session = { id: 'sess-bg', events: [], header: { cwd: work } }
   const services = {
     agents: { currentInitiator: () => ({ id: 'a1', session }) },
@@ -60,14 +62,15 @@ function mount(jobs) {
     jobs,
   }
   let handler
-  apply({ logger: { info() {}, warn() {} }, on: (e, fn) => { if (e === 'llm/stream') handler = fn }, get: (n) => services[n] }, { cwd: work, resumeChain: false })
-  return async (command) => {
+  apply({ logger: { info() {}, warn() {} }, on: (e, fn) => { if (e === 'llm/stream') handler = fn }, get: (n) => services[n] }, { cwd: work, resumeChain: false, ...config })
+  return async (command, options = {}) => {
     const chunks = []
     const messages = [{ role: 'user', content: [{ type: 'text', text: `go RUN<<${command}>>` }] }]
-    for await (const c of handler({ provider: 'claude-code', model: 'sonnet', messages }, () => { throw new Error('not claimed') })) chunks.push(c)
+    for await (const c of handler({ provider: 'claude-code', model: 'sonnet', messages, ...options }, () => { throw new Error('not claimed') })) chunks.push(c)
     return chunks
   }
 }
+const textOf = (chunks) => chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join('')
 const waitFor = async (cond, ms, label) => { const end = Date.now() + ms; while (!cond()) { if (Date.now() > end) throw new Error(`timed out waiting for ${label}`); await new Promise((r) => setTimeout(r, 50)) } }
 
 test('e2e: a Claude background task is mirrored as a DSH job and settles with its output', e2e, async () => {
@@ -82,6 +85,7 @@ test('e2e: a Claude background task is mirrored as a DSH job and settles with it
   const outcome = await Promise.race([rec.done, new Promise((_, rej) => setTimeout(() => rej(new Error('job never settled')), 5000))])
   assert.equal(outcome.status, 'completed')
   assert.match(rec.appended.join(''), /bg-output-marker/, 'the task output reached the job ring')
+  assert.match(textOf(chunks), /started it\n\nfollow-up saw the outcome/, 'Claude\'s own follow-up turn is part of the answer')
 })
 
 test('e2e: killing the DSH job stops the real background process', e2e, async () => {
@@ -97,4 +101,24 @@ test('e2e: killing the DSH job stops the real background process', e2e, async ()
   assert.ok(Date.now() - started < 25000, 'the kill ended the turn promptly instead of waiting out the sleep')
   assert.equal(chunks.at(-1).type, 'finish')
   assert.equal(existsSync(flag), false, 'the process was really stopped')
+})
+
+test('e2e: the turn after an interrupted background task answers the new prompt', e2e, async () => {
+  const jobs = fakeJobs()
+  const sessionId = 'sess-bg'
+  const run = mount(jobs, { resumeChain: true, harvestOrphanedSubagents: false })
+  const stop = new AbortController()
+  const command = 'sleep 30'
+  const first = run(command, { sessionId, signal: stop.signal })
+  await waitFor(() => jobs.records.length === 1, 60000, 'the job to be registered')
+  stop.abort()
+  await first
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: `go RUN<<${command}>>` }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'started it' }] },
+    { role: 'user', content: [{ type: 'text', text: 'PLAIN QUESTION' }] },
+  ]
+  const chunks = await run(command, { sessionId, messages })
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.match(textOf(chunks), /plain answer/)
 })

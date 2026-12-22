@@ -51,9 +51,9 @@ test('a turn record carries tokens and durations, never dollar figures', () => {
   assert.doesNotThrow(() => JSON.stringify(record))
 })
 
-test('folding records sums requests and durations, and replaces the cumulative models', () => {
+test('folding records sums requests and turn time, and replaces the cumulative models and API time', () => {
   let state = foldUsage(undefined, usageRecordFor(result(), 2))
-  state = foldUsage(state, usageRecordFor({ ...result(), duration_ms: 500, duration_api_ms: 300, modelUsage: {
+  state = foldUsage(state, usageRecordFor({ ...result(), duration_ms: 500, duration_api_ms: 1100, modelUsage: {
     [SONNET]: { inputTokens: 0, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
   } }, 1))
   const view = summarize(state)

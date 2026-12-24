@@ -187,35 +187,19 @@ An entry is used only when the session still routes to the same provider (curren
 
 The driver samples Claude's account-wide plan usage into the `claudeUsage` service (the composer meter and `/claude-usage.json`) from every open run, including delegated `claude-code` subagents. It does not enforce a quota stop or built-in token threshold: plan-window gating and automatic context compaction belong to the companion plugins `dsh-usage-guard` and `dsh-autocompact`. The removed settings `usageStopPercent`, `weeklyStopPercent`, `usageStopCompaction`, `usageStopEndSession`, and `compactAtTokens` are ignored. Claude's native `/compact` remains the compaction path for DSH `/compact` and automatic compaction requests.
 
-## Delegation to DSH subagents (`delegate`)
+## Subagent model selection
 
-A `claude-code` turn normally spawns subagents on Claude itself: the DSH `subagent` tool inherits the parent route, and explicit child models are only offered when the session's subagent model-selection allowlist is on. The driver therefore registers one DSH tool of its own, `delegate`, which Claude (and every other DSH agent) can call at will:
-
-- **It blocks and answers.** The call starts a fresh DSH child session and returns that child's final answer text. The child's intermediate steps stay in its own session; nothing has to be polled and no second turn is consumed on the parent.
-- **It picks a DSH model.** `model` takes `provider/model` or a bare model id advertised by a DSH provider. Omitted, the route chain is `deepseek-v4.1-flash`, then any other DeepSeek model, then anything available — so delegating is cheap by default instead of another Claude turn.
-- **It briefs like an intern.** The tool description tells Claude to write the child's prompt as a complete brief for a competent intern who cannot ask follow-ups: exact files and paths, the goal, what to read, what to change, the commands to run, the constraints, the required answer shape, and how to check the result.
-- **It inherits authority.** The child inherits the caller's sandbox, approval flow and working directory through DSH's subagent service, and appears as its own DSH session.
-
-Settings (profile patch or plugin config):
-
-| Key | Default | Meaning |
-|---|---|---|
-| `delegateTool` | `true` | Register the `delegate` tool. `false` removes it from every agent in the profile. |
-| `delegateProvider` | `spawn` | Subagent backend. It must support child model selection (`agentOptions`), which the in-process `spawn` provider does. |
-| `delegateModels` | _(unset)_ | Ordered preference list for the child route, each entry `provider/model` or a bare model id; unset uses the DeepSeek-first chain. |
-| `delegateTimeoutMs` | `0` | Ceiling for one call. `0` waits for the child; on expiry the child is stopped and the call fails, so a stuck child cannot wedge the parent turn. |
-
-The tool is a normal DSH tool, so it crosses the MCP bridge and renders as a DSH tool card like any other. `delegate` does not replace `subagent`, and it does not consult the session's subagent model-selection allowlist: the point is to reach models that allowlist would not offer.
+DSH's native `subagent` tool is the delegation path; the driver registers no separate delegation tool. A `claude-code` turn normally spawns subagents on Claude itself: `subagent` inherits the parent route, and explicit child models are only offered when the session's subagent model-selection allowlist is on. The driver only backfills that allowlist for sessions that do not have one yet.
 
 ### The `subagent` tool on a DeepSeek route
 
 DSH gates `subagent`'s explicit `provider`/`model` fields (and `list_subagent_models`) on a per-Session `subagent/model-selection-policy`. The host records that policy only while **creating** a top-level session, from the operator's allowlist. A `claude-code` session created before that allowlist took effect — or before this plugin was installed — therefore answers `LLM provider "opencode-go" is not allowed for this Session` and can only spawn Claude children.
 
-The driver closes that gap by recording the same routes `delegate` already reaches on the Session, once, before its first non-internal turn: the `delegateModels` preference entries plus the DeepSeek-first default route, every model the `opencode-go` route serves, and the Claude aliases (`sonnet`, `opus`, `haiku`, `fable`) — both cross directions, because the first policy a Session records is the only one that ever applies. It never rewrites a policy the operator or a parent session recorded, and it grants no capability a `claude-code` turn did not already have through `delegate`.
+The driver closes that gap by recording an allowlist on the Session, once, before its first non-internal turn: the DeepSeek-first default route, every model the `opencode-go` route serves, and the Claude aliases (`sonnet`, `opus`, `haiku`, `fable`) — both cross directions, because the first policy a Session records is the only one that ever applies. It never rewrites a policy the operator or a parent session recorded.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `subagentModelRoutes` | _(unset)_ | Routes recorded as the Session's allowlist. Unset: `delegateModels` plus the DeepSeek-first default route, every `opencode-go` model served, and the Claude aliases. An array is an explicit allowlist used exactly as written (each entry `provider/model` or a bare model id). `false` never touches the Session's policy. |
+| `subagentModelRoutes` | _(unset)_ | Routes recorded as the Session's allowlist. Unset: the DeepSeek-first default route, every `opencode-go` model served, and the Claude aliases. An array is an explicit allowlist used exactly as written (each entry `provider/model` or a bare model id). `false` never touches the Session's policy. |
 
 ### Claude's own subagents in the interface (`mirrorSubagents`)
 
@@ -645,11 +629,7 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `preferDshTools` | `false` | 显式设为 `true` 时，若某 DSH 同类工具已桥接（计划模式、定时、待办、网页搜索/抓取），隐藏 Claude Code 的重复内置工具（`EnterPlanMode`/`ExitPlanMode`、`Cron*`、`TodoWrite`、`WebSearch`/`WebFetch`）。默认关闭：原生工具全部保留，由代码映射到 DSH 界面 |
 | `nativeCompaction` | _(已忽略)_ | 兼容保留的旧开关：压缩现在**只**走 Claude 自己的 `/compact`（同一 session id），失败时报错（`NATIVE_COMPACTION`）、绝不清链或另开会话；设 `false` 无效果 |
 | `usagePollMs` | `20000` | 本回合的查询打开期间，每隔多少毫秒刷新一次套餐用量快照（供 composer 用量条与 `/claude-usage.json` 使用；`rate_limit_event` 与消息边界仍会立即更新）。Claude 自己的子代理和长后台任务可能在分钟级里没有任何顶层消息；`0` 只在消息边界采样 |
-| `delegateTool` | `true` | 注册 `delegate` 工具：Claude 随时可以把一个完整任务交给全新的 DSH 子会话，并阻塞等待它的最终回答；子会话模型由 `model`（`provider/model` 或裸模型 id）指定 |
-| `delegateProvider` | `spawn` | `delegate` 使用的子代理后端；必须支持子会话模型选择（`agentOptions`），进程内 `spawn` 后端满足 |
-| `delegateModels` | _(unset)_ | 子会话路由的优先顺序（每项 `provider/model` 或裸模型 id），未设置时用内置的 DeepSeek 优先链（`deepseek-v4.1-flash` → 其他 DeepSeek → 其他可用模型） |
-| `delegateTimeoutMs` | `0` | 单次 `delegate` 调用的上限；`0` 一直等待子会话，超时会停止子会话并让调用失败，避免卡死父回合 |
-| `subagentModelRoutes` | _(unset)_ | 本驱动写入会话的 subagent 模型选择白名单（DSH 的 `subagent` 显式指定 `provider`/`model`、`list_subagent_models` 都依赖它）。未设置：`delegateModels` 的各项加上 `delegate` 默认的 DeepSeek 优先路由、`opencode-go` 路由实际提供的全部模型，以及 Claude 别名（`sonnet`、`opus`、`haiku`、`fable`）。数组则按字面指定白名单（每项 `provider/model` 或裸模型 id）。`false` 完全不碰会话策略 |
+| `subagentModelRoutes` | _(unset)_ | 本驱动写入会话的 subagent 模型选择白名单（DSH 的 `subagent` 显式指定 `provider`/`model`、`list_subagent_models` 都依赖它）。未设置：DeepSeek 优先路由、`opencode-go` 路由实际提供的全部模型，以及 Claude 别名（`sonnet`、`opus`、`haiku`、`fable`）。数组则按字面指定白名单（每项 `provider/model` 或裸模型 id）。`false` 完全不碰会话策略 |
 | `mirrorSubagents` | `true` | 把 Claude 自己拉起的子代理（`Agent`/`Task` 工具）镜像成真正的 DSH 子会话：父会话记一条目录，子会话里是委派提示词和完整转录。`false` 只保留启动卡片和 `claude-task` 后台任务 |
 | `models` | _(unset)_ | 模型白名单（Settings → Models 的 Claude Code 卡片写的就是它）。未设置或为空 = 全部模型；非空数组则是精确白名单，按数组顺序只提供这些模型。默认由 Claude Code 自己的 `supportedModels()` 提供名称（如 `Sonnet 5.5`）、版本与上下文窗口，新模型发布后自动出现 |
 | `autoDiscoverModels` | `true` | 用 Claude Code 自己的 `supportedModels()` 发现模型（纯控制请求：无用户回合、无 Claude 会话文件）。`false` 只用 `models`/内置别名，也不再启动周期性的发现进程 |

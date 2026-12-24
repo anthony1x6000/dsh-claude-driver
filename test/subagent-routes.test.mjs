@@ -5,12 +5,11 @@
 // gets one: `subagent` silently falls back to the parent Claude route and the
 // model is told opencode-go "is not allowed for this Session".
 //
-// The driver backfills the policy with the routes its own `delegate` already
-// reaches, so DSH's `subagent` tool can select a DeepSeek child, and never
-// touches a Session that already has one.
+// The driver backfills the policy with the routes DSH's `subagent` tool can
+// select, and never touches a Session that already has one.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DEEPSEEK_PREFERRED_MODEL } from '../lib/delegate.js'
+import { DEEPSEEK_PREFERRED_MODEL } from '../lib/model-routes.js'
 import { readSessionEvents, streamClaudeChunks } from '../lib/index.js'
 import {
   SUBAGENT_POLICY_EVENT,
@@ -64,7 +63,7 @@ const DEFAULT_ROUTES = [
   { provider: 'claude-code', model: 'fable' },
 ]
 
-test('a plain session is authorized for the DeepSeek child route delegate defaults to', async () => {
+test('a plain session is authorized for the DeepSeek child route subagent defaults to', async () => {
   const session = realShapedSession([['turn/start', { turn: 1 }]])
   const result = await seedSubagentModelSelection(fakeCtx(fakeLlm()), { session })
   assert.equal(result.seeded, true)
@@ -131,21 +130,6 @@ test('configured provider/model routes come first and are never duplicated', asy
   const settings = { subagentModelRoutes: ['opencode-go/hy4', DEEPSEEK_ROUTE, 'claude-code/opus'] }
   await seedSubagentModelSelection(fakeCtx(fakeLlm()), { session, settings })
   assert.deepEqual(routeLines(session), ['opencode-go/hy4', DEEPSEEK_ROUTE, 'claude-code/opus'])
-})
-
-test('delegateModels is the fallback preference order', async () => {
-  const session = realShapedSession()
-  const settings = { delegateModels: ['opencode-go/hy4'] }
-  await seedSubagentModelSelection(fakeCtx(fakeLlm()), { session, settings })
-  assert.deepEqual(routeLines(session), [
-    'opencode-go/hy4',
-    DEEPSEEK_ROUTE,
-    'opencode-go/deepseek-v4',
-    'claude-code/sonnet',
-    'claude-code/opus',
-    'claude-code/haiku',
-    'claude-code/fable',
-  ])
 })
 
 test('a bare model id in an explicit allowlist is resolved against the catalog', async () => {

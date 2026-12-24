@@ -54,8 +54,6 @@ function mount(driver, queryImpl, extra = {}) {
     checkCliBeforeTurn: false,
     registerCatalog: false,
     harvestOrphanedSubagents: false,
-    usageStopPercent: false,
-    weeklyStopPercent: false,
     usagePollMs: 0,
     pulseMs: 0,
     startupTimeoutMs: 0,

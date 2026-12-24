@@ -183,32 +183,9 @@ The mapping is recorded the moment Claude Code reports its session id (its init 
 
 An entry is used only when the session still routes to the same provider (current Claude Code resumes a session id from any working directory). An established id is never silently replaced: a compaction keeps it, a store write failure or an unreadable store is reported instead of swallowed, the file is never pruned out from under a live session, and a resumed turn that reports a different session id fails with the mapping intact. The entry is dropped only by `/claude-fresh` (or its programmatic twin, the `endClaudeSession` helper). A session that ran turns on another provider in between keeps its id but refuses further Claude turns (`CLAUDE_SESSION_RESUME`) until `/claude-fresh`, because resuming would silently skip that history. The file is safe to delete; a lost entry only costs one cold replay.
 
-## Plan-window stop (5-hour and weekly)
+## Plan usage and context compaction
 
-The Claude plan windows are account-wide, so one long goal turn can consume the quota for every other session. At `usageStopPercent` (default `95`) of the 5-hour window, or `weeklyStopPercent` (default `98`) of the weekly window, the driver:
-
-1. finishes the tool call in flight and keeps its result, then ends the turn at that boundary with a visible notice (never mid-write, never as an error);
-2. pauses the session's active goal, so no further round starts against the stopped guard;
-3. compacts the live Claude session once with Claude's own `/compact` at the agent's next idle transition, so resuming later does not replay the full history and the transcript shows it: a `/compact` command card plus the compaction marker carrying Claude's summary;
-4. refuses every new `claude-code` turn in the host (main model and subagents) until the window resets.
-
-The window is account-wide, and most of it can be spent by work that never produces a top-level message: Claude's own `Agent`/`Task` subagents run inside the CLI process, and a delegated `claude-code` subagent run is a second full conversation. `session-ab9cce6c` burned the 5-hour window that way — 42 Claude subagents, no stop, then five DSH retries against `You've hit your 5-hour limit`. The guard therefore takes readings from every source it can get:
-
-- the SDK's `rate_limit_event` (a `rejected` status **is** the exhausted window, latched immediately instead of waiting for a successful sample);
-- the CLI's own limit text (`You've hit your 5-hour limit · resets 12pm (America/Toronto)`), parsed into a reset instant even when no snapshot is available;
-- a poll of the open run's usage control request every `usagePollMs` (default 20 s), because a long background hold can go minutes without a top-level message — plus one awaited sample at each top-level message boundary, so the boundary check sees the reading it just took.
-
-A trip aborts every in-flight Claude run — the main route and every delegated `claude-code` child — at once, and a delegated run reports the stop as a graceful `error` carrying the notice, so the parent stops turning instead of retrying a dead window. The `claude-code` subagent provider inherits both this guard and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (see the next section), so a delegated run compacts mid-run like the main route.
-
-The stop **keeps** the compacted Claude session: the plan window is account-wide, so ending the session cannot reset the quota — a fresh session after the reset would only pay another cold replay. When the window resets the stop lifts by itself; a goal paused by the stop stays paused until you resume it, and resuming the goal continues on the same Claude session id. Internal maintenance calls (session title, compaction) still run. Set `usageStopPercent: false` (or `weeklyStopPercent: false`) to disable one guard, or `usageStopCompaction: false` to stop without spending the extra compaction request. `usageStopEndSession` is a legacy no-op (accepted in config and the settings file, ignored). Because the weekly window resets days later, a weekly stop can keep Claude paused that long — that is the point of a hard weekly guard.
-
-## Native context autocompaction
-
-`compactAtTokens` (default `0`, off) compacts the live Claude session with Claude's own `/compact` when a finished turn reports a context of at least that many tokens (the final request's input + cache read + cache write, the same number the token meter shows). The compaction runs at the following turn end, at the agent's first idle transition (the compaction service refuses a running agent), and goes through the `/compact` command so the transcript shows the cue. It keeps the same Claude session, and fires once per crossing: the watch re-arms only after a turn reports a context below the threshold, so a summary plus a large tail cannot loop. A failed compaction re-arms the watch so a later turn retries.
-
-Inside a long turn (one Claude run of many requests, as a goal turn is) no turn end arrives, so the driver also starts Claude with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` = threshold + 13k: Claude's own auto-compact then fires mid-run at about the threshold. Claude clamps that window to at least 100k, so thresholds under ~87k compact mid-run at ~87k. A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` already in the host env wins. A changed threshold reaches a prewarmed process on its next spawn.
-
-All of these knobs — both plan-window thresholds, the stop compaction, and `compactAtTokens` — are editable from **Plugins → Claude Code driver → claude-driver → Configure**, without editing YAML or restarting DSH. The page saves to `$DSH_HOME/storages/claude-driver/usage-stop.json`, which wins over the YAML values.
+The driver samples Claude's account-wide plan usage into the `claudeUsage` service (the composer meter and `/claude-usage.json`) from every open run, including delegated `claude-code` subagents. It does not enforce a quota stop or built-in token threshold: plan-window gating and automatic context compaction belong to the companion plugins `dsh-usage-guard` and `dsh-autocompact`. The removed settings `usageStopPercent`, `weeklyStopPercent`, `usageStopCompaction`, `usageStopEndSession`, and `compactAtTokens` are ignored. Claude's native `/compact` remains the compaction path for DSH `/compact` and automatic compaction requests.
 
 ## Delegation to DSH subagents (`delegate`)
 
@@ -667,12 +644,7 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `autoInstallCli` | `true` | 本机没有可用的 Claude Code CLI 时才自动安装（先检查：配置路径 → SDK 自带 → 私有安装 → `~/.local/bin` → PATH）；`false` 只报告不安装 |
 | `preferDshTools` | `false` | 显式设为 `true` 时，若某 DSH 同类工具已桥接（计划模式、定时、待办、网页搜索/抓取），隐藏 Claude Code 的重复内置工具（`EnterPlanMode`/`ExitPlanMode`、`Cron*`、`TodoWrite`、`WebSearch`/`WebFetch`）。默认关闭：原生工具全部保留，由代码映射到 DSH 界面 |
 | `nativeCompaction` | _(已忽略)_ | 兼容保留的旧开关：压缩现在**只**走 Claude 自己的 `/compact`（同一 session id），失败时报错（`NATIVE_COMPACTION`）、绝不清链或另开会话；设 `false` 无效果 |
-| `usageStopPercent` | `95` | 5 小时套餐窗口用到此百分比时，当前回合在安全边界停下（保留已完成的工具结果），到窗口重置前拒绝所有 Claude 回合（含子代理）；`false` 关闭 |
-| `weeklyStopPercent` | `98` | 每周套餐窗口用到此百分比时执行同样的停摆（窗口按天重置，停摆可能持续数天）；`false` 关闭 |
-| `usagePollMs` | `20000` | 本回合的查询打开期间，每隔多少毫秒读一次套餐用量控制请求（`rate_limit_event` 与 CLI 的限额文本仍会立即触发）。Claude 自己的子代理和长后台任务可能在分钟级里没有任何顶层消息，只靠消息边界采样会漏掉整个烧配额阶段；`0` 只在消息边界采样 |
-| `usageStopCompaction` | `true` | 停摆后是否用 Claude 自己的 `/compact` 压缩一次在线会话；压缩在 agent 进入 idle 时以 `/compact` 命令执行，会话里会出现可见的 `/compact` 卡片与压缩标记 |
-| `usageStopEndSession` | _(已忽略)_ | 兼容保留的旧开关：停摆压缩**保留**同一 Claude 会话（套餐窗口按账号计，结束会话无法重置配额，只会多付一次冷启动）；设 `true`/`false` 均无效果 |
-| `compactAtTokens` | `0` | 上下文达到该 token 数（上一请求的 input + cache read + cache write）后，在下一回合结束、agent 进入 idle 时用 Claude 自己的 `/compact` 压缩在线会话（走 `/compact` 命令，会话里有可见的压缩标记），并保持同一 Claude 会话；`0` 关闭。压缩失败会重新武装，下一回合再试 |
+| `usagePollMs` | `20000` | 本回合的查询打开期间，每隔多少毫秒刷新一次套餐用量快照（供 composer 用量条与 `/claude-usage.json` 使用；`rate_limit_event` 与消息边界仍会立即更新）。Claude 自己的子代理和长后台任务可能在分钟级里没有任何顶层消息；`0` 只在消息边界采样 |
 | `delegateTool` | `true` | 注册 `delegate` 工具：Claude 随时可以把一个完整任务交给全新的 DSH 子会话，并阻塞等待它的最终回答；子会话模型由 `model`（`provider/model` 或裸模型 id）指定 |
 | `delegateProvider` | `spawn` | `delegate` 使用的子代理后端；必须支持子会话模型选择（`agentOptions`），进程内 `spawn` 后端满足 |
 | `delegateModels` | _(unset)_ | 子会话路由的优先顺序（每项 `provider/model` 或裸模型 id），未设置时用内置的 DeepSeek 优先链（`deepseek-v4.1-flash` → 其他 DeepSeek → 其他可用模型） |
@@ -722,6 +694,8 @@ cd ~/.dsh/profiles/node_modules/dsh-claude-driver && npm i --no-save
 | `approveBuiltinTools` | `false` | 内置工具走 DSH 审批（开启后每个 Bash 弹一次"允许一次"） |
 | `builtinAllowlist` | `['Read','Grep','Glob']` | 开启审批后仍直接放行的只读内置工具 |
 
+套餐窗口停摆与按上下文自动压缩由独立插件 `dsh-usage-guard`、`dsh-autocompact` 提供；本驱动只负责实时用量读数与 Claude 原生 `/compact`。已移除的 `usageStopPercent`、`weeklyStopPercent`、`usageStopCompaction`、`usageStopEndSession`、`compactAtTokens` 会被忽略。
+
 ## 架构边界（重要，先读）
 
 主模型切成 Claude Code 后，**"模型记忆/上下文归 Claude Code，不归 DSH"**。因此：
@@ -768,7 +742,7 @@ Claude Code 用 `Agent`/`Task` 工具自己拉子代理，这些子代理跑在�
 
 注意区分两种「子代理」：以上说的是 **DSH 的 `subagent` 工具把任务委派给 Claude Code**（远程 provider，没有本地 child）。而 **Claude 自己用 `Agent`/`Task` 拉起的子代理** 走的是本驱动的镜像（见上一节 `mirrorSubagents`），它们会作为 DSH 子会话出现在目录里。
 
-委派出去的那次运行同样是一整个 Claude 对话，所以它现在与主路由共享两件事：**套餐窗口守卫**（`usageStopPercent`/`weeklyStopPercent`；它自己读到超线会触发全局停摆，别处触发停摆会立刻中止它，停摆以带提示的优雅失败返回，父会话不会重试）和 **`CLAUDE_CODE_AUTO_COMPACT_WINDOW`**（`compactAtTokens` 生效时，长时间多轮委派也会在运行中由 Claude 自己压缩上下文，而不是一直涨到窗口上限）。
+委派出去的那次运行同样是一整个 Claude 对话：它会把套餐用量读数写入同一个 `claudeUsage`（供 composer 用量条使用），并走 Claude 自己的原生 `/compact`。套餐窗口守卫和自动上下文压缩由 `dsh-usage-guard`/`dsh-autocompact` 等独立插件提供。
 
 ## 合规与风险（如实）
 

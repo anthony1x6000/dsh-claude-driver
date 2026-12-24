@@ -1,9 +1,10 @@
-// A `claude-code` subagent run is a full Claude Code conversation: it inherits
-// Claude's native context auto-compaction and refreshes the shared `claudeUsage`
-// store while its query is open, without enforcing a usage stop inside the driver.
+// A `claude-code` subagent run refreshes the shared `claudeUsage` store while
+// its query is open, without enforcing a usage stop or auto-compaction inside
+// the driver.
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
 import { claudeUsage } from '../lib/claude-usage.js'
+import { buildSdkOptions } from '../lib/index.js'
 import { createClaudeCodeProvider } from '../lib/subagent-provider.js'
 
 const USAGE = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'
@@ -43,7 +44,7 @@ function queryOf(frames, { seen = {} } = {}) {
   }
 }
 
-test('the subagent SDK run inherits Claude\'s native context auto-compaction window', async () => {
+test('the subagent ignores the removed compactAtTokens setting', async () => {
   const saved = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
   delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
   const options = []
@@ -61,16 +62,16 @@ test('the subagent SDK run inherits Claude\'s native context auto-compaction win
     const run = await provider.start(request())
     await run.result
     await run.dispose()
-    assert.equal(options[0].env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '269000')
+    assert.equal(options[0].env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined)
   } finally {
     if (saved === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
     else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = saved
   }
 })
 
-test('with auto-compaction off the subagent keeps Claude\'s own window', async () => {
+test('the subagent keeps a host CLAUDE_CODE_AUTO_COMPACT_WINDOW unchanged', async () => {
   const saved = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
-  delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '500000'
   const options = []
   try {
     const provider = createClaudeCodeProvider({
@@ -85,7 +86,24 @@ test('with auto-compaction off the subagent keeps Claude\'s own window', async (
     })
     const run = await provider.start(request())
     await run.result
-    assert.equal(options[0].env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined)
+    assert.equal(options[0].env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '500000')
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = saved
+  }
+})
+
+test('the main route no longer translates compactAtTokens into an auto-compaction window', () => {
+  const saved = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  try {
+    const sdk = buildSdkOptions(
+      { get: () => undefined, logger: { info() {}, warn() {} } },
+      { provider: 'claude-code', model: 'sonnet', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+      { model: 'sonnet', effort: 'medium', compactAtTokens: 256_000 },
+      { controller: new AbortController(), model: 'sonnet' },
+    )
+    assert.equal(sdk.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined)
   } finally {
     if (saved === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
     else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = saved

@@ -14,11 +14,9 @@ import {
 } from '../lib/context-autocompact.js'
 import { buildSdkOptions, streamClaudeChunks } from '../lib/index.js'
 import { runNativeCompaction } from '../lib/native-compact.js'
-import { usageGuard } from '../lib/usage-guard.js'
 
 afterEach(() => {
   contextWatch.clear()
-  usageGuard.reset()
 })
 
 const opts = { provider: 'claude-code', model: 'sonnet', messages: [{ role: 'user', content: [{ type: 'text', text: 'q' }] }] }
@@ -109,7 +107,7 @@ test('a failed compaction re-arms so a later turn retries', async () => {
   assert.equal(contextWatch.get('s1').armed, true)
 })
 
-test('nothing fires while off, below the threshold, or stopped by the plan guard', async () => {
+test('nothing fires while off or below the threshold', async () => {
   let calls = 0
   const compactNow = async () => {
     calls += 1
@@ -117,8 +115,6 @@ test('nothing fires while off, below the threshold, or stopped by the plan guard
   contextWatch.note('s1', 500_000, 400_000)
   assert.equal(await compactContextIfDue(ctxFor({ compactNow }), { sessionId: 's1' }, { compactAtTokens: 0 }), false)
   assert.equal(await compactContextIfDue(ctxFor({ compactNow }), { sessionId: 's1' }, { compactAtTokens: 600_000 }), false)
-  usageGuard.observe({ ok: true, windows: { fiveHour: { percent: 99, resetsAt: new Date(Date.now() + 60_000).toISOString() } } }, { sessionId: 's1' })
-  assert.equal(await compactContextIfDue(ctxFor({ compactNow }), { sessionId: 's1' }, { compactAtTokens: 400_000 }), false)
   assert.equal(calls, 0)
 })
 

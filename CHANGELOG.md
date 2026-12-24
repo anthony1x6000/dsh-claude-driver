@@ -7,6 +7,9 @@
 ### Added
 - **`deferBridgedTools`** (on by default): bridged tool schemas stay out of the request until Claude loads them with its ToolSearch, instead of being re-read on every request. Set `false` or `[]` to send every schema eagerly, or list names / `prefix*` patterns to defer only those.
 
+### Removed
+- **Native quota guard and `compactAtTokens` auto-compaction.** The driver no longer owns plan-window stop enforcement (`usageStopPercent`, `weeklyStopPercent`, `usageStopCompaction`, `usageStopEndSession`) or token-threshold context auto-compaction (`compactAtTokens`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Plan-window gating and automatic compaction belong to the companion `dsh-usage-guard` and `dsh-autocompact` plugins. Live plan-usage sampling into `claudeUsage` (composer meter, `/claude-usage.json`, `usagePollMs`) and Claude's native `/compact` path remain.
+
 ### Fixed
 Measured on `session-f8f0ceb8` (2026-12, about 1,000 requests); pinned by `test/token-burn.test.mjs` and the real-CLI e2e tests.
 - **The driver killed Claude's own follow-up after a background task.** When the last background task settled, the CLI started a turn to act on the result, but the driver closed it as soon as the notification arrived. 40 of the session's 46 unanswered requests died this way and 33 answered ones were discarded, including tool calls that had already run and that DSH never showed. The step now stays open for that turn, and its text is part of the answer. The `claude-code` subagent provider had the same bug.

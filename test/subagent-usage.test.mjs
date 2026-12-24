@@ -104,8 +104,8 @@ test('the subagent samples plan usage into claudeUsage without aborting at high 
   })
   const run = await provider.start(request())
   const result = await run.result
-  await run.dispose()
   assert.equal(seen.aborted, undefined)
+  await run.dispose()
   assert.equal(result.stopReason, 'completed')
   assert.equal(claudeUsage.get().ok, true)
   assert.equal(claudeUsage.get().windows.fiveHour.percent, 96)

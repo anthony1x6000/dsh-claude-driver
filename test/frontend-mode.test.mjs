@@ -24,6 +24,12 @@ test("bridgeTools:'plugins' keeps plugin tools and drops DSH core twins", () => 
   )
 })
 
+test("bridgeTools:'plugins' keeps DSH subagent and agent-messaging tools bridged", () => {
+  const names = ['subagent', 'subagent_fork', 'list_subagent_models', 'list_agents', 'send_message', 'wait_agent']
+  const schemas = [schema('bash'), ...names.map(schema)]
+  assert.deepEqual(selectBridgeSchemas(schemas, { bridgeTools: 'plugins' }).map((s) => s.name), names)
+})
+
 test("bridgeTools:'plugins' honours coreTools and bridgeToolNames overrides", () => {
   const schemas = [schema('bash'), schema('notion_search')]
   // coreTools replaces the shipped set: bash stops being core, notion_search starts.

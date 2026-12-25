@@ -13,6 +13,7 @@
 
 ### Fixed
 - **`/goal <objective>` waited for a manual resume.** The driver disarmed every new goal and sent the objective in a hidden one-turn query, so DSH's round driver had nothing to start. A goal created on an idle agent now stays armed and its first round starts at once; only a goal handed to a live Claude query is disarmed.
+- **Long turns looked bigger than they were, so automatic compaction ran early.** The usage chunk carried the whole turn's output next to the last request's prompt, and DSH's token meter adds the two. It now carries the last request's output. DSH's own output counters therefore show the last request per turn, as its input counters already did; exact turn and session totals stay in the driver's usage panel.
 
 Measured on `session-f8f0ceb8` (2026-12, about 1,000 requests); pinned by `test/token-burn.test.mjs` and the real-CLI e2e tests.
 - **The driver killed Claude's own follow-up after a background task.** When the last background task settled, the CLI started a turn to act on the result, but the driver closed it as soon as the notification arrived. 40 of the session's 46 unanswered requests died this way and 33 answered ones were discarded, including tool calls that had already run and that DSH never showed. The step now stays open for that turn, and its text is part of the answer. The `claude-code` subagent provider had the same bug.

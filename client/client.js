@@ -565,6 +565,78 @@ window.__ModuleLoader__.load({
 			return ClaudeModelsCard;
 		}
 
+		/**
+		 * Identify synthetic pairing `assistant/message` events emitted by
+		 * appendToolCallCard (`stream: []`, tool-call blocks only).
+		 */
+		function isSyntheticToolCallPairing(event) {
+			if (event?.type !== "assistant/message") return false;
+			const stream = event.data?.stream;
+			const content = event.data?.message?.content;
+			return (
+				Array.isArray(stream)
+				&& stream.length === 0
+				&& Array.isArray(content)
+				&& content.length > 0
+				&& content.every((block) => block?.type === "tool-call")
+			);
+		}
+
+		/**
+		 * ui-chat settles the open `assistant-step` node on any appended
+		 * `assistant/message` for the same turn/step, which hides subsequent live
+		 * text/reasoning deltas once the first tool call fires. Ignore only
+		 * synthetic tool-call pairing events there; tool/call cards and real
+		 * assistant settlements stay untouched.
+		 */
+		function installAssistantStepFilter(ctx) {
+			if (typeof ctx?.inject !== "function") return;
+			ctx.inject(["uiConversation"], (c) => {
+				const events = c?.uiConversation?.events;
+				const definitions = events?.definitions;
+				const tables = events?.tables;
+				if (!definitions?.get || !tables?.get || typeof events.refresh !== "function") return;
+
+				const patched = new WeakSet();
+				const restores = [];
+				const patch = () => {
+					const def = definitions.get("assistant-step");
+					if (!def || patched.has(def)) return;
+					patched.add(def);
+
+					const table = tables.get(def);
+					const tableMatch = table?.get?.("assistant/message");
+					if (table && typeof tableMatch === "function") {
+						const wrapped = (event) => (isSyntheticToolCallPairing(event) ? null : tableMatch.call(def, event));
+						table.set("assistant/message", wrapped);
+						restores.push(() => {
+							if (table.get("assistant/message") === wrapped) table.set("assistant/message", tableMatch);
+						});
+					} else if (typeof def.match === "function") {
+						const origMatch = def.match;
+						const wrapped = (event) => (isSyntheticToolCallPairing(event) ? null : origMatch.call(def, event));
+						def.match = wrapped;
+						restores.push(() => {
+							if (def.match === wrapped) def.match = origMatch;
+						});
+					} else {
+						return;
+					}
+					events.refresh();
+				};
+
+				const unsubscribe = typeof events.subscribe === "function" ? events.subscribe(patch) : () => {};
+				patch();
+
+				const dispose = () => {
+					unsubscribe();
+					for (const restore of restores.splice(0)) restore();
+					events.refresh();
+				};
+				if (typeof c.effect === "function") c.effect(() => dispose, "claude-driver: assistant-step pairing filter");
+			});
+		}
+
 		module.exports.name = "claude-driver-client";
 		// Services the card reads. cordis guards dotted service ids, so reading
 		// `remote.llm` needs that exact entry: without it the card throws
@@ -573,7 +645,9 @@ window.__ModuleLoader__.load({
 		module.exports.inject = ["slots", "remote", "remote.llm", "configForms"];
 		module.exports.barSegments = barSegments;
 		module.exports.MODELS_KEY = MODELS_KEY;
+		module.exports.isSyntheticToolCallPairing = isSyntheticToolCallPairing;
 		module.exports.apply = (ctx) => {
+			installAssistantStepFilter(ctx);
 			const ClaudeBar = mountBar(require);
 			// Order 10 sorts after the OpenCode Go meter (2); both are inline pills in the same dock row.
 			ctx.slots.inject("conversation.composer.dock", () =>

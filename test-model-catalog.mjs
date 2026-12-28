@@ -192,7 +192,7 @@ const mockCtx = {
   get: (name) => (name === 'llm' ? mockLlm : undefined),
   logger: { info: () => {}, warn: () => {} },
 }
-apply(mockCtx, { model: 'fable', autoDiscoverModels: false })
+apply(mockCtx, { model: 'fable', autoDiscoverModels: false, queryImpl: async () => ({}) })
 assert.ok(registered.listeners.includes('llm/stream'), 'llm/stream takeover listener installed')
 assert.equal(registered.adapters.length, 1)
 assert.deepEqual(registered.adapters[0].providers, ['claude-code'])

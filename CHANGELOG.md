@@ -12,6 +12,7 @@
 - **Native quota guard and `compactAtTokens` auto-compaction.** The driver no longer owns plan-window stop enforcement (`usageStopPercent`, `weeklyStopPercent`, `usageStopCompaction`, `usageStopEndSession`) or token-threshold context auto-compaction (`compactAtTokens`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Plan-window gating and automatic compaction belong to the companion `dsh-usage-guard` and `dsh-autocompact` plugins. Live plan-usage sampling into `claudeUsage` (composer meter, `/claude-usage.json`, `usagePollMs`) and Claude's native `/compact` path remain.
 
 ### Fixed
+- **The picker showed bare `opus` / `sonnet` / `haiku` with `autoDiscoverModels: false`.** The setting turned off the lookup that supplies model names. It now only fixes which models are offered; their names and context windows are read once.
 - **`/goal <objective>` waited for a manual resume.** The driver disarmed every new goal and sent the objective in a hidden one-turn query, so DSH's round driver had nothing to start. A goal created on an idle agent now stays armed and its first round starts at once; only a goal handed to a live Claude query is disarmed.
 - **Long turns looked bigger than they were, so automatic compaction ran early.** The usage chunk carried the whole turn's output next to the last request's prompt, and DSH's token meter adds the two. It now carries the last request's output. DSH's own output counters therefore show the last request per turn, as its input counters already did; exact turn and session totals stay in the driver's usage panel.
 

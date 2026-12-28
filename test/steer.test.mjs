@@ -218,3 +218,105 @@ test('a message that arrives after the run finished stays in the inbox for the l
   assert.equal(host.nextStep.length, 1)
   assert.equal(host.appended.length, 0)
 })
+
+const bgTask = (id, description = 'bg work') => ({ task_id: id, task_type: 'local_bash', description })
+const bgLevel = (...tasks) => ({ type: 'system', subtype: 'background_tasks_changed', session_id: 's1', tasks })
+const bgNotif = (id, status = 'completed', summary = 'done') => ({ type: 'system', subtype: 'task_notification', session_id: 's1', task_id: id, status, summary, output_file: '' })
+
+test('a steer arriving after a result while holding for a background task reaches the CLI and is claimed immediately', async () => {
+  const host = fakeHost()
+  const seen = []
+  let releaseTask
+  const taskDone = new Promise((resolve) => {
+    releaseTask = resolve
+  })
+  const queryImpl = ({ prompt }) =>
+    (async function* () {
+      const it = prompt[Symbol.asyncIterator]()
+      seen.push((await it.next()).value)
+      yield { type: 'system', subtype: 'init', session_id: 's1' }
+      yield bgLevel(bgTask('t1', 'server test'))
+      yield { type: 'result', subtype: 'success', session_id: 's1', result: 'started bg', usage: { input_tokens: 1, output_tokens: 1 } }
+      // Wait for the steered message before settling the background task:
+      // if active() stayed false while sawResult=true, this deadlocks and times out.
+      seen.push((await it.next()).value)
+      yield { type: 'assistant', session_id: 's1', message: { content: [{ type: 'text', text: 'got steer 1' }], usage: { input_tokens: 1, output_tokens: 1 } } }
+      yield { type: 'result', subtype: 'success', session_id: 's1', result: 'got steer 1', usage: { input_tokens: 1, output_tokens: 1 } }
+      seen.push((await it.next()).value)
+      yield { type: 'assistant', session_id: 's1', message: { content: [{ type: 'text', text: 'got steer 2' }], usage: { input_tokens: 1, output_tokens: 1 } } }
+      yield { type: 'result', subtype: 'success', session_id: 's1', result: 'got steer 2', usage: { input_tokens: 1, output_tokens: 1 } }
+      await taskDone
+      yield bgNotif('t1')
+      yield bgLevel()
+      yield { type: 'assistant', session_id: 's1', message: { content: [{ type: 'text', text: 'bg finished' }], usage: { input_tokens: 1, output_tokens: 1 } } }
+      yield { type: 'result', subtype: 'success', session_id: 's1', result: 'bg finished', usage: { input_tokens: 1, output_tokens: 1 } }
+    })()
+
+  const run = withTimeout(
+    (async () => {
+      for await (const _ of streamClaudeChunks(host.ctx, opts, { resumeChain: false, queryImpl })) void _
+    })(),
+    4000,
+  )
+  await new Promise((r) => setTimeout(r, 20))
+  host.steer(userMessage('bg-m1', 'use our own engine'))
+  host.steer(userMessage('bg-m2', 'delegate the clone'))
+  await new Promise((r) => setTimeout(r, 20))
+
+  // Claimed and recorded while the background task is still running, NOT stuck in nextStep.
+  assert.deepEqual(host.nextStep, [], 'steers filed during background wait must leave the inbox immediately')
+  assert.deepEqual(host.userAppends().map((e) => e.data.id), ['bg-m1', 'bg-m2'])
+
+  releaseTask()
+  await run
+  assert.equal(seen.length, 3)
+  assert.deepEqual(seen[1].message.content, [{ type: 'text', text: 'use our own engine' }])
+  assert.deepEqual(seen[2].message.content, [{ type: 'text', text: 'delegate the clone' }])
+  assert.equal(seen[1].priority, 'next')
+  assert.equal(seen[2].priority, 'next')
+  assert.equal(host.listeners.size, 0, 'listener removed when the run ends')
+})
+
+test('a steer arriving during the post-result outcomePending drain is forwarded and keeps the turn open until answered', async () => {
+  const host = fakeHost()
+  const seen = []
+  let releaseDrain
+  const drainGate = new Promise((resolve) => {
+    releaseDrain = resolve
+  })
+  const queryImpl = ({ prompt }) =>
+    (async function* () {
+      const it = prompt[Symbol.asyncIterator]()
+      seen.push((await it.next()).value)
+      yield { type: 'system', subtype: 'init', session_id: 's1' }
+      yield bgLevel(bgTask('t2', 'short task'))
+      yield { type: 'result', subtype: 'success', session_id: 's1', result: 'waiting', usage: { input_tokens: 1, output_tokens: 1 } }
+      // Task finishes -> outcomePending is true and the driver is draining post-result.
+      yield bgNotif('t2')
+      yield bgLevel()
+      await drainGate
+      seen.push((await it.next()).value)
+      yield { type: 'assistant', session_id: 's1', message: { content: [{ type: 'text', text: 'handled late steer' }], usage: { input_tokens: 1, output_tokens: 1 } } }
+      yield { type: 'result', subtype: 'success', session_id: 's1', result: 'handled late steer', usage: { input_tokens: 1, output_tokens: 1 } }
+    })()
+
+  const chunks = []
+  const run = withTimeout(
+    (async () => {
+      for await (const c of streamClaudeChunks(host.ctx, opts, { resumeChain: false, queryImpl })) chunks.push(c)
+    })(),
+    4000,
+  )
+  await new Promise((r) => setTimeout(r, 20))
+  host.steer(userMessage('drain-m1', 'one last thing'))
+  await new Promise((r) => setTimeout(r, 20))
+  assert.deepEqual(host.nextStep, [], 'steer during outcomePending drain must be claimed immediately')
+  assert.deepEqual(host.userAppends().map((e) => e.data.id), ['drain-m1'])
+
+  releaseDrain()
+  await run
+  assert.equal(seen.length, 2)
+  assert.deepEqual(seen[1].message.content, [{ type: 'text', text: 'one last thing' }])
+  assert.match(chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join(''), /handled late steer/)
+  assert.equal(host.listeners.size, 0, 'listener removed when the run ends')
+})

@@ -110,6 +110,99 @@ test('the main route no longer translates compactAtTokens into an auto-compactio
   }
 })
 
+test('the main route passes dsh-autocompact tokenThreshold as CLAUDE_CODE_AUTO_COMPACT_WINDOW', () => {
+  const saved = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  const seenRoutes = []
+  const ctx = {
+    get: (name) => (name === 'autocompact'
+      ? {
+          tokenThreshold: (route) => {
+            seenRoutes.push(route)
+            return route.model === 'tiny' ? 50_000 : 286_000
+          },
+        }
+      : undefined),
+    logger: { info() {}, warn() {} },
+  }
+  try {
+    const sdk = buildSdkOptions(
+      ctx,
+      { provider: 'claude-code', model: 'opus', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+      { provider: 'claude-code', model: 'sonnet', effort: 'medium' },
+      { controller: new AbortController(), model: 'claude-opus-5-6' },
+    )
+    assert.deepEqual(seenRoutes[0], { provider: 'claude-code', model: 'opus' })
+    assert.equal(sdk.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '299000')
+
+    const clamped = buildSdkOptions(
+      ctx,
+      { provider: 'claude-code', model: 'tiny', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+      { provider: 'claude-code', model: 'sonnet', effort: 'medium' },
+      { controller: new AbortController(), model: 'tiny' },
+    )
+    assert.equal(clamped.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '100000')
+
+    const noResume = buildSdkOptions(
+      ctx,
+      { provider: 'claude-code', model: 'opus', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+      { provider: 'claude-code', model: 'sonnet', effort: 'medium', resumeChain: false },
+      { controller: new AbortController(), model: 'opus' },
+    )
+    assert.equal(noResume.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined)
+
+    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '500000'
+    const hostWins = buildSdkOptions(
+      ctx,
+      { provider: 'claude-code', model: 'opus', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+      { provider: 'claude-code', model: 'sonnet', effort: 'medium' },
+      { controller: new AbortController(), model: 'opus' },
+    )
+    assert.equal(hostWins.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '500000')
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = saved
+  }
+})
+
+test('the subagent passes dsh-autocompact tokenThreshold as CLAUDE_CODE_AUTO_COMPACT_WINDOW', async () => {
+  const saved = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  const seenRoutes = []
+  const options = []
+  const ctx = {
+    get: (name) => (name === 'autocompact'
+      ? {
+          tokenThreshold: (route) => {
+            seenRoutes.push(route)
+            return 286_000
+          },
+        }
+      : undefined),
+  }
+  try {
+    const provider = createClaudeCodeProvider({
+      cwd: process.cwd(),
+      provider: 'claude-code',
+      model: 'opus',
+      queryImpl: ({ options: sdkOptions }) => {
+        options.push(sdkOptions)
+        return (async function* () {
+          yield { type: 'result', subtype: 'success', session_id: 'claude-child', result: 'ok' }
+        })()
+      },
+    }, ctx)
+    const run = await provider.start(request())
+    await run.result
+    await run.dispose()
+    assert.deepEqual(seenRoutes[0], { provider: 'claude-code', model: 'opus' })
+    assert.equal(options[0].env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '299000')
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = saved
+  }
+})
+
 test('the subagent samples plan usage into claudeUsage without aborting at high utilization', async () => {
   const seen = { usageReply: { rate_limits_available: true, rate_limits: { five_hour: { utilization: 96, resets_at: new Date(Date.now() + 3_600_000).toISOString() } } } }
   const provider = createClaudeCodeProvider({

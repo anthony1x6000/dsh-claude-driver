@@ -582,6 +582,153 @@ window.__ModuleLoader__.load({
 			);
 		}
 
+		function* assistantDeltas(matches) {
+			const final = matches.findLast(({ event }) => event.type === "assistant/message");
+			const stream = final?.event.data.stream;
+			if (stream?.length) {
+				for (const record of stream) {
+					if (record.type === "chunk") {
+						yield [record.time, record.chunk];
+					} else if (record.type === "text-chunks" || record.type === "reasoning-chunks") {
+						const type = record.type === "text-chunks" ? "text-delta" : "reasoning-delta";
+						let time = record.time0;
+						for (const [index, text] of record.texts.entries()) {
+							if (index > 0) time += record.dt[index - 1];
+							yield [time, { type, index: record.index, text }];
+						}
+					}
+				}
+				return;
+			}
+			const retry = matches.findLastIndex(({ event }) => event.type === "llm/retry");
+			for (let index = retry + 1; index < matches.length; index++) {
+				const { event } = matches[index];
+				if (event.type === "assistant/live-chunk") yield [event.time, event.data.chunk];
+			}
+		}
+
+		/** One DSH step can contain several Claude replies. Split its chat row at
+		 * admitted steering messages using the original stream times, which also
+		 * survive transient seq reassignment on reconnect and retirement on settle.
+		 */
+		function placeAssistantReplies(node, steers, matches, previousAnchor) {
+			if (node.visibility === "hidden" || steers.length === 0 || !matches?.length) return [node];
+			const { blocks } = node.data;
+			if (blocks.some(({ kind }) => kind !== "text" && kind !== "reasoning")) return [node];
+
+			const parts = Array.from({ length: steers.length + 1 }, () => []);
+			const combined = [];
+			let part = 0;
+			for (const [time, chunk] of assistantDeltas(matches)) {
+				if (chunk.type !== "text-delta" && chunk.type !== "reasoning-delta") continue;
+				while (part < steers.length && time > steers[part].data.time) part++;
+				const { index, text } = chunk;
+				const kind = chunk.type === "text-delta" ? "text" : "reasoning";
+				parts[part][index] = (parts[part][index] ?? "") + text;
+				combined[index] ??= { kind, text: "" };
+				combined[index].text += text;
+			}
+			// A provider may settle with content that was never streamed. Keep the
+			// original message if its stream cannot account for every visible block.
+			// Settled blocks are in message order, which can differ from stream indices.
+			const used = new Set();
+			const blockIndices = [];
+			for (const block of blocks) {
+				const index = combined.findIndex((candidate, index) => !used.has(index) && candidate?.kind === block.kind && candidate.text === block.text);
+				if (index === -1) return [node];
+				used.add(index);
+				blockIndices.push(index);
+			}
+			const openingAnchor = Math.min(node.anchorSeq, previousAnchor ?? Infinity, steers[0].anchorSeq - 0.01);
+			const replies = parts.flatMap((texts, index) => {
+				const blocksForReply = blockIndices.flatMap((blockIndex, position) => {
+					const text = texts[blockIndex];
+					return text === undefined ? [] : [{ ...blocks[position], text }];
+				});
+				if (!blocksForReply.some(({ text }) => text.trim())) return [];
+				const steer = steers[index - 1];
+				const anchorSeq = steer ? steer.anchorSeq + 0.01 : openingAnchor;
+				return [{ steer, anchorSeq, blocks: blocksForReply }];
+			});
+			if (replies.length === 0 || (replies.length === 1 && replies[0].anchorSeq === node.anchorSeq)) return [node];
+			return replies.map(({ steer, anchorSeq, blocks }, index) => {
+				const last = index === replies.length - 1;
+				// Only the last row owns the step's settlement and closing actions.
+				const data = last
+					? { ...node.data, blocks }
+					: { ...node.data, blocks, status: "settled", finalNode: undefined, usage: undefined };
+				const key = index === 0 ? node.key : `${node.key}/steering/${steer.key}`;
+				return { ...node, key, anchorSeq, data };
+			});
+		}
+
+		function withSteeringReplies(builder, matchesByNode) {
+			const steps = new Map();
+			const project = (nodes) => {
+				const upserts = [];
+				const changed = new Set();
+				for (const node of nodes) {
+					const { location, kind } = node;
+					if (location?.kind !== "step" || (kind !== "assistant-step" && kind !== "steering")) {
+						upserts.push(node);
+						continue;
+					}
+					const key = `${location.turn.turn}:${location.step.step}`;
+					let step = steps.get(key);
+					if (!step) {
+						step = { assistant: null, steers: new Map(), replies: [] };
+						steps.set(key, step);
+					}
+					if (kind === "assistant-step") step.assistant = node;
+					else if (node.visibility === "hidden") step.steers.delete(node.key);
+					else step.steers.set(node.key, node);
+					if (kind === "steering") upserts.push(node);
+					changed.add(step);
+				}
+				for (const step of changed) {
+					if (!step.assistant) continue;
+					const steers = [...step.steers.values()].sort((a, b) => a.anchorSeq - b.anchorSeq);
+					const replies = placeAssistantReplies(step.assistant, steers, matchesByNode.get(step.assistant), step.replies[0]?.anchorSeq);
+					const currentKeys = new Set(replies.map(({ key }) => key));
+					for (const previous of step.replies) {
+						if (!currentKeys.has(previous.key)) upserts.push({ ...previous, visibility: "hidden" });
+					}
+					upserts.push(...replies);
+					step.replies = replies;
+				}
+				return upserts;
+			};
+			const replace = builder.replace.bind(builder);
+			const apply = builder.apply.bind(builder);
+			builder.replace = (input) => {
+				steps.clear();
+				return replace({ ...input, nodes: project(input.nodes) });
+			};
+			builder.apply = (input) => apply({ ...input, upserts: project(input.upserts) });
+			return builder;
+		}
+
+		function installSteeringReplyPlacement(views, matchesByNode) {
+			if (typeof views?.entries !== "function" || typeof views.subscribe !== "function" || typeof views.refresh !== "function") return () => {};
+			const patched = new Map();
+			const patch = () => {
+				const def = views.entries().find(({ target }) => target === "chat");
+				if (!def || patched.has(def)) return;
+				const create = def.create;
+				const wrapped = (...args) => withSteeringReplies(create.apply(def, args), matchesByNode);
+				patched.set(def, () => { if (def.create === wrapped) def.create = create; });
+				def.create = wrapped;
+				views.refresh();
+			};
+			const unsubscribe = views.subscribe(patch);
+			patch();
+			return () => {
+				unsubscribe();
+				for (const restore of patched.values()) restore();
+				views.refresh();
+			};
+		}
+
 		/**
 		 * ui-chat settles the open `assistant-step` node on any appended
 		 * `assistant/message` for the same turn/step, which hides subsequent live
@@ -589,7 +736,7 @@ window.__ModuleLoader__.load({
 		 * synthetic tool-call pairing events there; tool/call cards and real
 		 * assistant settlements stay untouched.
 		 */
-		function installAssistantStepFilter(ctx) {
+		function installAssistantChatProjection(ctx) {
 			if (typeof ctx?.inject !== "function") return;
 			ctx.inject(["uiConversation"], (c) => {
 				const events = c?.uiConversation?.events;
@@ -597,6 +744,8 @@ window.__ModuleLoader__.load({
 				const tables = events?.tables;
 				if (!definitions?.get || !tables?.get || typeof events.refresh !== "function") return;
 
+				const matchesByNode = new WeakMap();
+				const disposePlacement = installSteeringReplyPlacement(c.uiConversation.views, matchesByNode);
 				const patched = new WeakSet();
 				const restores = [];
 				const patch = () => {
@@ -622,6 +771,16 @@ window.__ModuleLoader__.load({
 					} else {
 						return;
 					}
+					const build = def.buildViewNode;
+					if (typeof build === "function") {
+						const wrapped = (context) => {
+							const node = build.call(def, context);
+							if (node && context.matches) matchesByNode.set(node, context.matches);
+							return node;
+						};
+						def.buildViewNode = wrapped;
+						restores.push(() => { if (def.buildViewNode === wrapped) def.buildViewNode = build; });
+					}
 					events.refresh();
 				};
 
@@ -630,10 +789,11 @@ window.__ModuleLoader__.load({
 
 				const dispose = () => {
 					unsubscribe();
+					disposePlacement();
 					for (const restore of restores.splice(0)) restore();
 					events.refresh();
 				};
-				if (typeof c.effect === "function") c.effect(() => dispose, "claude-driver: assistant-step pairing filter");
+				if (typeof c.effect === "function") c.effect(() => dispose, "claude-driver: assistant chat projection");
 			});
 		}
 
@@ -647,7 +807,7 @@ window.__ModuleLoader__.load({
 		module.exports.MODELS_KEY = MODELS_KEY;
 		module.exports.isSyntheticToolCallPairing = isSyntheticToolCallPairing;
 		module.exports.apply = (ctx) => {
-			installAssistantStepFilter(ctx);
+			installAssistantChatProjection(ctx);
 			const ClaudeBar = mountBar(require);
 			// Order 10 sorts after the OpenCode Go meter (2); both are inline pills in the same dock row.
 			ctx.slots.inject("conversation.composer.dock", () =>

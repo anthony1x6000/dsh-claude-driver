@@ -144,6 +144,73 @@ const assistantStepDef = () => ({
   },
 })
 
+test('Claude replies stay below their steering messages during streaming and on replay', () => {
+  const events = createFakeEventRegistry()
+  events.register({ ...assistantStepDef(), buildViewNode: (context) => context.node })
+  const definition = {
+    target: 'chat',
+    create() {
+      let nodes = new Map()
+      const sorted = () => [...nodes.values()]
+        .filter((node) => node.visibility !== 'hidden')
+        .sort((a, b) => a.anchorSeq - b.anchorSeq)
+        .map((node) => node.data.blocks?.filter((block) => block.kind === 'text').map((block) => block.text).join('') ?? node.kind)
+      return {
+        replace({ nodes: next }) {
+          nodes = new Map(next.map((node) => [node.key, node]))
+          return sorted()
+        },
+        apply({ upserts }) {
+          for (const node of upserts) nodes.set(node.key, node)
+          return sorted()
+        },
+      }
+    },
+  }
+  const views = { entries: () => [definition], subscribe: () => () => {}, refresh() {} }
+  const { exportsObj, ctx } = loadClient({
+    injectCb: (fn) => fn({ uiConversation: { events, views }, effect: (eff) => eff() }),
+  })
+  exportsObj.apply(ctx)
+  const assistant = events.definitions.get('assistant-step')
+  const location = { kind: 'step', turn: { turn: 22 }, step: { step: 1 } }
+  const steer = (seq) => ({ target: 'chat', key: `steer:${seq}`, kind: 'steering', location, anchorSeq: seq, data: { seq, time: seq * 10 } })
+  const tool = (seq) => ({ target: 'chat', key: `tool:${seq}`, kind: 'tool', location, anchorSeq: seq, data: {} })
+  const first = steer(10)
+  const second = steer(20)
+  const chunks = ['Before', '\n\nFirst reply', '\n\nSecond reply'].map((text) => ({ type: 'text-delta', index: 0, text }))
+  const live = chunks.map((chunk, index) => ({ event: { type: 'assistant/live-chunk', seq: index * 10 + 5.5, time: index * 100 + 55, data: { chunk } } }))
+  const node = (blocks, status, matches, anchorSeq = 5.5) => assistant.buildViewNode({
+    matches,
+    node: { target: 'chat', key: 'assistant:22:1', kind: 'assistant-step', location, anchorSeq, data: { blocks, status } },
+  })
+  const blocks = (length) => [{ kind: 'text', text: chunks.slice(0, length).map((chunk) => chunk.text).join('') }]
+  const builder = definition.create()
+  assert.deepEqual(builder.replace({ nodes: [node(blocks(1), 'running', live.slice(0, 1)), tool(8), first] }), ['Before', 'tool', 'steering'])
+  assert.deepEqual(builder.apply({ upserts: [node(blocks(2), 'running', live.slice(0, 2))] }), ['Before', 'tool', 'steering', '\n\nFirst reply'])
+  const expected = ['Before', 'tool', 'steering', '\n\nFirst reply', 'steering', '\n\nSecond reply']
+  assert.deepEqual(builder.apply({ upserts: [second, node(blocks(3), 'running', live)] }), expected)
+
+  const settled = node([{ kind: 'reasoning', text: 'Thinking' }, ...blocks(3)], 'settled', [{ event: {
+    ...realAssistantMessage,
+    data: { ...realAssistantMessage.data, stream: [
+      { type: 'chunk', time: 45, chunk: { type: 'reasoning-delta', index: 1, text: 'Thinking' } },
+      { type: 'text-chunks', index: 0, time0: 55, dt: [100, 100], texts: chunks.map((chunk) => chunk.text) },
+    ] },
+  } }], 30)
+  const replayed = ['tool', 'Before', 'steering', '\n\nFirst reply', 'steering', '\n\nSecond reply']
+  assert.deepEqual(builder.apply({ upserts: [settled] }), expected)
+  assert.deepEqual(definition.create().replace({ nodes: [first, second, tool(8), settled] }), replayed)
+
+  // A reconnect may assign every live chunk a seq after the steering rows.
+  const reconnected = node(blocks(3), 'running', live.map(({ event }, index) => ({ event: { ...event, seq: 30 + index / 10 } })), 30)
+  assert.deepEqual(definition.create().replace({ nodes: [first, second, tool(8), reconnected] }), replayed)
+
+  // A retry drops prior stream content and the extra rows derived from it.
+  const restarted = node([{ kind: 'text', text: chunks[2].text }], 'running', [live[0], { event: { type: 'llm/retry' } }, live[2]])
+  assert.deepEqual(builder.apply({ upserts: [restarted] }), ['tool', 'steering', 'steering', '\n\nSecond reply'])
+})
+
 test('isSyntheticToolCallPairing identifies only empty-stream tool-call-only assistant messages', () => {
   const { exportsObj } = loadClient()
   assert.equal(typeof exportsObj.isSyntheticToolCallPairing, 'function')
